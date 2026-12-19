@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg_canvas">#0B0F17</color>
+    <color name="bg_surface">#141B29</color>
+    <color name="bg_surface_elevated">#1C2538</color>
+    <color name="bg_user_bubble">#2563EB</color>
+    <color name="bg_tool_card">#111926</color>
+    <color name="stroke_subtle">#29354D</color>
+    <color name="text_primary">#F3F6FC</color>
+    <color name="text_secondary">#9FB0CC</color>
+    <color name="text_muted">#6F82A3</color>
+    <color name="accent_blue">#60A5FA</color>
+    <color name="accent_mint">#34D399</color>
+    <color name="accent_amber">#FBBF24</color>
+    <color name="accent_red">#F87171</color>
+</resources>

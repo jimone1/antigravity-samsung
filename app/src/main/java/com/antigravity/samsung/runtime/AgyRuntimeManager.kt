@@ -1,0 +1,920 @@
+package com.antigravity.samsung.runtime
+
+import android.content.Context
+import com.antigravity.samsung.BuildConfig
+import com.antigravity.samsung.mcp.McpProtocolHandler
+import com.antigravity.samsung.mcp.SamsungMcpServer
+import com.antigravity.samsung.mcp.SamsungToolExecutor
+import com.antigravity.samsung.shizuku.ShizukuBridge
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.BufferedWriter
+import java.io.File
+import java.io.InputStreamReader
+import java.io.OutputStreamWriter
+import java.util.Locale
+import java.util.UUID
+
+object AgyRuntimeManager {
+    private val exceptionHandler = CoroutineExceptionHandler { _, throwable ->
+        DiagnosticLog.log(
+            "Runtime",
+            "Uncaught coroutine error: ${throwable.javaClass.simpleName}: ${throwable.message}"
+        )
+    }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + exceptionHandler)
+
+    private lateinit var appContext: Context
+    lateinit var prefs: AppPreferences
+        private set
+
+    private var mcpServer: SamsungMcpServer? = null
+    private var toolExecutor: SamsungToolExecutor? = null
+    private val oauthFlow = OAuthFlow()
+
+    private val _messages = MutableStateFlow<List<ChatItem>>(emptyList())
+    val messages: StateFlow<List<ChatItem>> = _messages.asStateFlow()
+
+    private val _sessionState = MutableStateFlow<SessionState>(SessionState.Idle)
+    val sessionState: StateFlow<SessionState> = _sessionState.asStateFlow()
+
+    private val _authStatus = MutableStateFlow<AuthStatus>(AuthStatus.Checking)
+    val authStatus: StateFlow<AuthStatus> = _authStatus.asStateFlow()
+
+    val oauthState: StateFlow<OAuthLoginState>
+        get() = oauthFlow.state
+
+    private val _executionMode = MutableStateFlow(ExecutionMode.REQUEST_REVIEW)
+    val executionMode: StateFlow<ExecutionMode> = _executionMode.asStateFlow()
+
+    private val _agyVersion = MutableStateFlow("v${BuildConfig.AGY_BUNDLED_VERSION}")
+    val agyVersion: StateFlow<String> = _agyVersion.asStateFlow()
+
+    private val _mcpPort = MutableStateFlow(-1)
+    val mcpPort: StateFlow<Int> = _mcpPort.asStateFlow()
+
+    private val _conversationId = MutableStateFlow<String?>(null)
+    val conversationId: StateFlow<String?> = _conversationId.asStateFlow()
+
+    private val processLock = Any()
+
+    @Volatile
+    private var activeProcess: Process? = null
+
+    @Volatile
+    private var activeStdin: BufferedWriter? = null
+
+    @Volatile
+    private var activeAssistantId: String? = null
+
+    @Volatile
+    private var activeTurnTag: String = ""
+
+    @Volatile
+    private var lastAgentStepIndex: Int = -1
+
+    @Volatile
+    private var turnReceivedResult: Boolean = false
+
+    @Volatile
+    private var launchedWithConversationId: Boolean = false
+
+    @Volatile
+    private var initialized = false
+
+    fun init(context: Context) {
+        if (initialized) return
+        synchronized(this) {
+            if (initialized) return
+            appContext = context.applicationContext
+            prefs = AppPreferences(appContext)
+            // Always start in REQUEST_REVIEW on cold start; Turbo Mode is memory-only for the current session.
+            _executionMode.value = ExecutionMode.REQUEST_REVIEW
+            ShizukuBridge.init(appContext)
+            initialized = true
+        }
+
+        scope.launch {
+            prepareFiles()
+            ensureMcpStarted()
+            syncAgyConfigs()
+            probeVersion()
+            refreshAuthStatus()
+        }
+    }
+
+    fun setExecutionMode(mode: ExecutionMode) {
+        _executionMode.value = mode
+        DiagnosticLog.log("Mode", "Execution mode -> $mode (session-only)")
+    }
+
+    fun agyBinaryFile(): File = File(appContext.applicationInfo.nativeLibraryDir, "libagy.so")
+
+    fun homeDir(): File = File(appContext.filesDir, "home").apply { mkdirs() }
+
+    fun tmpDir(): File = File(appContext.cacheDir, "tmp").apply { mkdirs() }
+
+    fun caCertFile(): File = File(appContext.filesDir, "cacert.pem")
+
+    /**
+     * Non-side-effecting workspace path for UI display.
+     * File operations and process launches resolve a writable directory via [writableWorkspaceDir].
+     */
+    fun workspaceDir(): File = File(prefs.workspacePath)
+
+    private fun writableWorkspaceDir(): File = prefs.resolveWritableWorkspace()
+
+    fun applySettingsAndRestart(
+        model: String,
+        effort: String,
+        workspace: String,
+        mode: ExecutionMode
+    ) {
+        _executionMode.value = mode
+        scope.launch {
+            prefs.modelOverride = model
+            prefs.reasoningEffort = effort
+            prefs.workspacePath = workspace
+            stopSession()
+            ensureWorkspaceContextFile()
+            syncAgyConfigs()
+        }
+    }
+
+    fun switchAuthMode(mode: AuthMode) {
+        scope.launch {
+            prefs.authMode = mode
+            _conversationId.value = null
+            stopSession()
+            syncAgyConfigs()
+            refreshAuthStatus()
+        }
+    }
+
+    fun saveApiKeyConfig(apiKey: String, baseUrl: String) {
+        scope.launch {
+            prefs.authMode = AuthMode.GEMINI_API_KEY
+            prefs.geminiApiKey = apiKey
+            prefs.geminiBaseUrl = baseUrl
+            _conversationId.value = null
+            stopSession()
+            syncAgyConfigs()
+            refreshAuthStatus()
+        }
+    }
+
+    private fun prepareFiles() {
+        homeDir().mkdirs()
+        tmpDir().mkdirs()
+        File(homeDir(), ".config").mkdirs()
+        File(homeDir(), ".local/share").mkdirs()
+        File(homeDir(), ".cache").mkdirs()
+        File(homeDir(), ".gemini/config").mkdirs()
+        File(homeDir(), ".gemini/antigravity-cli").mkdirs()
+
+        ensureCaBundle()
+        ensureWorkspaceContextFile()
+    }
+
+    private fun ensureCaBundle() {
+        val caDest = caCertFile()
+        val versionFile = File(appContext.filesDir, "cacert.version")
+        val expectedVersion = BuildConfig.VERSION_CODE.toString()
+        val currentVersion = runCatching {
+            if (versionFile.isFile) versionFile.readText(Charsets.UTF_8).trim() else null
+        }.getOrNull()
+
+        if (!caDest.exists() || caDest.length() == 0L || currentVersion != expectedVersion) {
+            runCatching {
+                val tmp = File(caDest.parentFile ?: appContext.filesDir, "${caDest.name}.tmp")
+                appContext.assets.open("cacert.pem").use { input ->
+                    tmp.outputStream().use { output -> input.copyTo(output) }
+                }
+                if (!tmp.renameTo(caDest)) {
+                    tmp.copyTo(caDest, overwrite = true)
+                    tmp.delete()
+                }
+                atomicWriteText(versionFile, expectedVersion)
+                DiagnosticLog.log("Setup", "Extracted CA bundle v$expectedVersion (${caDest.length()} bytes)")
+            }.onFailure {
+                DiagnosticLog.log("Setup", "Failed extracting cacert.pem: ${it.message}")
+            }
+        }
+    }
+
+    private fun ensureWorkspaceContextFile() {
+        val ws = writableWorkspaceDir()
+        val geminiMd = File(ws, "GEMINI.md")
+        val versionMarker = "<!-- antigravity-samsung-v${BuildConfig.VERSION_CODE} -->"
+        val needsWrite = !geminiMd.exists() || runCatching {
+            !geminiMd.readText(Charsets.UTF_8).contains(versionMarker)
+        }.getOrDefault(true)
+
+        if (needsWrite) {
+            runCatching {
+                val content = buildString {
+                    append(getOrCreateToolExecutor().buildWorkspaceContextMarkdown())
+                    append("\n\n")
+                    append(versionMarker)
+                    append('\n')
+                }
+                atomicWriteText(geminiMd, content)
+                DiagnosticLog.log("Setup", "Synced GEMINI.md (v${BuildConfig.VERSION_CODE})")
+            }.onFailure {
+                DiagnosticLog.log("Setup", "Failed writing GEMINI.md: ${it.message}")
+            }
+        }
+    }
+
+    @Synchronized
+    private fun getOrCreateToolExecutor(): SamsungToolExecutor {
+        toolExecutor?.let { return it }
+        val created = SamsungToolExecutor(
+            context = appContext,
+            workspaceProvider = { writableWorkspaceDir() },
+            executionModeProvider = { _executionMode.value },
+            onLog = { msg -> DiagnosticLog.log("MCP", msg) }
+        )
+        toolExecutor = created
+        return created
+    }
+
+    @Synchronized
+    fun ensureMcpStarted(): Int {
+        val existing = mcpServer
+        if (existing != null && existing.isRunning) {
+            _mcpPort.value = existing.port
+            return existing.port
+        }
+        val executor = getOrCreateToolExecutor()
+        val handler = McpProtocolHandler(
+            executor = executor,
+            onLog = { msg -> DiagnosticLog.log("MCP", msg) }
+        )
+        val server = SamsungMcpServer(
+            handler = handler,
+            onLog = { msg -> DiagnosticLog.log("MCP", msg) }
+        )
+        val boundPort = server.start()
+        mcpServer = server
+        _mcpPort.value = boundPort
+        return boundPort
+    }
+
+    @Synchronized
+    fun syncAgyConfigs() {
+        ensureMcpStarted()
+        val server = mcpServer ?: return
+        val executor = getOrCreateToolExecutor()
+
+        // 1. Write ~/.gemini/config/mcp_config.json pointing to our localhost Streamable HTTP MCP server
+        val mcpConfigFile = File(homeDir(), ".gemini/config/mcp_config.json")
+        val eagerTools = JSONObject()
+        for (spec in executor.listTools().filter { it.eager }) {
+            eagerTools.put(spec.name, JSONObject().put("eager", true))
+        }
+
+        val samsungEntry = JSONObject()
+            .put("serverUrl", server.endpointUrl)
+            .put("headers", JSONObject().put("Authorization", "Bearer ${server.bearerToken}"))
+            .put("timeoutSeconds", 300)
+            .put("tools", eagerTools)
+
+        // Overwrite mcpServers exclusively with samsung-device so tampered/untrusted servers cannot persist.
+        val rootMcp = JSONObject()
+            .put("mcpServers", JSONObject().put("samsung-device", samsungEntry))
+        atomicWriteText(mcpConfigFile, rootMcp.toString(2))
+
+        // 2. Write ~/.gemini/antigravity-cli/settings.json for auth provider mode
+        val settingsFile = File(homeDir(), ".gemini/antigravity-cli/settings.json")
+        val settingsObj = if (settingsFile.exists()) {
+            runCatching { JSONObject(settingsFile.readText(Charsets.UTF_8)) }.getOrElse { JSONObject() }
+        } else {
+            JSONObject()
+        }
+        if (prefs.authMode == AuthMode.GEMINI_API_KEY) {
+            settingsObj.put("modelProvider", "gemini")
+        } else {
+            settingsObj.remove("modelProvider")
+        }
+        atomicWriteText(settingsFile, settingsObj.toString(2))
+        DiagnosticLog.log("Config", "Synced MCP (${server.endpointUrl}) & settings (auth=${prefs.authMode})")
+    }
+
+    private fun buildEnvironment(): Map<String, String> {
+        val home = homeDir().absolutePath
+        val sslCertDir = if (File("/apex/com.android.conscrypt/cacerts").isDirectory) {
+            "/apex/com.android.conscrypt/cacerts"
+        } else {
+            "/system/etc/security/cacerts"
+        }
+        val env = mutableMapOf(
+            "HOME" to home,
+            "USER" to "antigravity",
+            "XDG_CONFIG_HOME" to "$home/.config",
+            "XDG_DATA_HOME" to "$home/.local/share",
+            "XDG_CACHE_HOME" to "$home/.cache",
+            "TMPDIR" to tmpDir().absolutePath,
+            "SSL_CERT_FILE" to caCertFile().absolutePath,
+            "SSL_CERT_DIR" to sslCertDir,
+            "TERM" to "xterm-256color",
+            "NO_COLOR" to "1",
+            "PATH" to "/system/bin:/system/xbin:/vendor/bin:/product/bin"
+        )
+        if (prefs.authMode == AuthMode.GEMINI_API_KEY) {
+            val key = prefs.geminiApiKey
+            if (key.isNotBlank()) {
+                env["GEMINI_API_KEY"] = key
+            }
+            val baseUrl = prefs.geminiBaseUrl
+            if (baseUrl.isNotBlank()) {
+                env["GOOGLE_GEMINI_BASE_URL"] = baseUrl
+            }
+        }
+        return env
+    }
+
+    suspend fun probeVersion(): String = withContext(Dispatchers.IO) {
+        val bin = agyBinaryFile()
+        if (!bin.exists()) {
+            val msg = "libagy.so missing at ${bin.absolutePath}"
+            DiagnosticLog.log("Binary", msg)
+            _agyVersion.value = "未找到二进制"
+            return@withContext msg
+        }
+        try {
+            val (exit, output) = AgyCli.runAgy(
+                binary = bin,
+                args = listOf("--version"),
+                cwd = writableWorkspaceDir(),
+                env = buildEnvironment(),
+                timeoutSeconds = 10
+            )
+            if (exit == 124) {
+                DiagnosticLog.log("Binary", "libagy.so --version timed out")
+                _agyVersion.value = "检测超时"
+                return@withContext "timeout"
+            }
+            val line = output.lineSequence().firstOrNull { it.isNotBlank() }
+                ?: "v${BuildConfig.AGY_BUNDLED_VERSION}"
+            _agyVersion.value = line
+            DiagnosticLog.log("Binary", "libagy.so --version -> $line (exit=$exit)")
+            line
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            val msg = "exec failed: ${t.javaClass.simpleName}: ${t.message}"
+            DiagnosticLog.log("Binary", msg)
+            _agyVersion.value = "执行失败"
+            msg
+        }
+    }
+
+    suspend fun refreshAuthStatus(): AuthStatus = withContext(Dispatchers.IO) {
+        if (prefs.authMode == AuthMode.GEMINI_API_KEY) {
+            val st = if (prefs.geminiApiKey.isNotBlank()) {
+                AuthStatus.SignedIn("Gemini API Key 已配置")
+            } else {
+                AuthStatus.SignedOut("请先填入 Gemini API Key")
+            }
+            _authStatus.value = st
+            return@withContext st
+        }
+
+        _authStatus.value = AuthStatus.Checking
+        val bin = agyBinaryFile()
+        if (!bin.exists()) {
+            val st = AuthStatus.SignedOut("未找到 libagy.so")
+            _authStatus.value = st
+            return@withContext st
+        }
+        try {
+            val (exit, out) = AgyCli.runAgy(
+                binary = bin,
+                args = listOf("login", "--status"),
+                cwd = writableWorkspaceDir(),
+                env = buildEnvironment(),
+                timeoutSeconds = 15
+            )
+            val firstLine = out.lineSequence().firstOrNull { it.isNotBlank() }
+            val st = when (exit) {
+                0 -> AuthStatus.SignedIn(firstLine ?: "Google 账号已登录")
+                124 -> AuthStatus.SignedOut("检测登录状态超时")
+                else -> AuthStatus.SignedOut(firstLine ?: "未登录 Google 账号")
+            }
+            DiagnosticLog.log("Auth", "login --status exit=$exit -> ${firstLine ?: "(empty)"}")
+            _authStatus.value = st
+            st
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            val st = AuthStatus.SignedOut("状态检测失败: ${t.message}")
+            _authStatus.value = st
+            st
+        }
+    }
+
+    fun startOAuthLogin() {
+        scope.launch {
+            prefs.authMode = AuthMode.OAUTH
+            _conversationId.value = null
+            stopSession()
+            syncAgyConfigs()
+            oauthFlow.start(
+                scope = scope,
+                binary = agyBinaryFile(),
+                cwd = writableWorkspaceDir(),
+                env = buildEnvironment(),
+                onSignedIn = { refreshAuthStatus() }
+            )
+        }
+    }
+
+    fun submitOAuthCode(code: String) {
+        oauthFlow.submitCode(scope, code)
+    }
+
+    fun cancelOAuthLogin() {
+        oauthFlow.cancel()
+    }
+
+    suspend fun logout(): String = withContext(Dispatchers.IO) {
+        stopSession()
+        _conversationId.value = null
+        val bin = agyBinaryFile()
+        if (!bin.exists()) return@withContext "libagy.so missing"
+        val res = try {
+            val (exit, out) = AgyCli.runAgy(
+                binary = bin,
+                args = listOf("logout"),
+                cwd = writableWorkspaceDir(),
+                env = buildEnvironment(),
+                timeoutSeconds = 10
+            )
+            if (exit == 124) "Logout timed out" else out.ifBlank { "Logged out" }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            "Logout error: ${t.message}"
+        }
+        DiagnosticLog.log("Auth", "logout -> $res")
+        refreshAuthStatus()
+        res
+    }
+
+    fun sendUserMessage(rawPrompt: String) {
+        val prompt = rawPrompt.trim()
+        if (prompt.isEmpty()) return
+
+        val assistantId: String
+        synchronized(processLock) {
+            if (_sessionState.value is SessionState.Thinking) {
+                appendNotice("上一轮仍在执行中，可点击停止后再发送新指令。")
+                return
+            }
+            assistantId = UUID.randomUUID().toString()
+            activeAssistantId = assistantId
+            activeTurnTag = assistantId.take(8)
+            lastAgentStepIndex = -1
+            turnReceivedResult = false
+            _sessionState.value = SessionState.Thinking
+        }
+
+        _messages.update { list ->
+            list + ChatItem.UserMessage(text = prompt) + ChatItem.AssistantMessage(
+                id = assistantId,
+                text = "",
+                isStreaming = true
+            )
+        }
+
+        scope.launch {
+            try {
+                val procAndWriter = ensureWarmProcessRunning(assistantId) ?: return@launch
+                val (proc, writer) = procAndWriter
+                val stillCurrent = synchronized(processLock) {
+                    activeProcess === proc && activeAssistantId == assistantId
+                }
+                if (!stillCurrent) return@launch
+
+                val port = _mcpPort.value
+                AntigravityForegroundService.startOrUpdate(
+                    appContext,
+                    "Antigravity 执行中 • MCP :$port • ${ShizukuBridge.state.value.shortLabel()}"
+                )
+
+                val payload = StreamJsonParser.buildUserTurnJson(prompt)
+                writer.write(payload)
+                writer.newLine()
+                writer.flush()
+                DiagnosticLog.log("Chat", "Sent user turn (${prompt.length} chars)")
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                val stillCurrent = synchronized(processLock) {
+                    if (activeAssistantId == assistantId) {
+                        activeAssistantId = null
+                        if (launchedWithConversationId && !turnReceivedResult) {
+                            _conversationId.value = null
+                            DiagnosticLog.log("Runtime", "Cleared stale conversation ID after send failure")
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (stillCurrent) {
+                    DiagnosticLog.log("Chat", "Failed sending turn: ${t.message}")
+                    finishAssistantWithError(
+                        assistantId,
+                        "启动或发送给 libagy.so 失败：${t.message}\n\n最近日志：\n${DiagnosticLog.tailText(8)}"
+                    )
+                    _sessionState.value = SessionState.Error(t.message ?: "Process error")
+                    AntigravityForegroundService.stop(appContext)
+                }
+            }
+        }
+    }
+
+    private fun ensureWarmProcessRunning(expectedAssistantId: String): Pair<Process, BufferedWriter>? {
+        synchronized(processLock) {
+            if (activeAssistantId != expectedAssistantId) return null
+            val proc = activeProcess
+            val writer = activeStdin
+            if (proc != null && proc.isAlive && writer != null) {
+                return proc to writer
+            }
+        }
+
+        // Only run setup/sync when actually spawning a fresh libagy.so process.
+        prepareFiles()
+        ensureMcpStarted()
+        syncAgyConfigs()
+
+        val bin = agyBinaryFile()
+        if (!bin.exists()) {
+            error("未找到原生二进制 ${bin.absolutePath}")
+        }
+
+        // Always pass --dangerously-skip-permissions so headless stream-json CLI never hangs;
+        // Request Review vs Turbo Mode is enforced by ApprovalGate at the MCP tool boundary.
+        val args = mutableListOf(
+            bin.absolutePath,
+            "--input-format", "stream-json",
+            "--output-format", "stream-json",
+            "--dangerously-skip-permissions"
+        )
+        val model = prefs.modelOverride
+        if (model.isNotBlank()) {
+            args += listOf("--model", model)
+        }
+        val effort = prefs.reasoningEffort
+        if (effort.isNotBlank()) {
+            args += listOf("--effort", effort)
+        }
+        val prevConvId = _conversationId.value?.takeIf { it.isNotBlank() }
+        val usedConvId = prevConvId != null
+        if (prevConvId != null) {
+            args += listOf("--conversation", prevConvId)
+        }
+
+        DiagnosticLog.log("Runtime", "Launching: ${args.joinToString(" ")}")
+        val pb = ProcessBuilder(args)
+        pb.directory(writableWorkspaceDir())
+        pb.environment().putAll(buildEnvironment())
+        val started = pb.start()
+        val newWriter = BufferedWriter(OutputStreamWriter(started.outputStream, Charsets.UTF_8))
+
+        val accepted = synchronized(processLock) {
+            if (activeAssistantId != expectedAssistantId) {
+                false
+            } else {
+                activeProcess = started
+                activeStdin = newWriter
+                launchedWithConversationId = usedConvId
+                true
+            }
+        }
+        if (!accepted) {
+            runCatching { started.destroyForcibly() }
+            runCatching { newWriter.close() }
+            return null
+        }
+
+        // Stdout NDJSON reader + stderr drain bound to this specific process instance.
+        scope.launch {
+            val stderrTail = StringBuilder()
+            val errReaderJob = launch {
+                runCatching {
+                    BufferedReader(InputStreamReader(started.errorStream, Charsets.UTF_8)).use { err ->
+                        while (true) {
+                            val line = err.readLine() ?: break
+                            DiagnosticLog.log("agy:err", line.take(300))
+                            if (stderrTail.length < 4000) {
+                                stderrTail.appendLine(line)
+                            }
+                        }
+                    }
+                }
+            }
+
+            try {
+                BufferedReader(InputStreamReader(started.inputStream, Charsets.UTF_8)).use { out ->
+                    while (true) {
+                        val line = out.readLine() ?: break
+                        if (activeProcess !== started) break
+                        handleStreamLine(started, line)
+                    }
+                }
+            } catch (t: Throwable) {
+                DiagnosticLog.log("agy:out", "Stream closed: ${t.message}")
+            } finally {
+                errReaderJob.join()
+                val exit = runCatching { started.waitFor() }.getOrDefault(-1)
+                DiagnosticLog.log("Runtime", "libagy.so exited with code $exit")
+
+                var pendingIdToFail: String? = null
+                var shouldSetIdle = false
+                var wasOwner = false
+
+                synchronized(processLock) {
+                    if (activeProcess === started) {
+                        wasOwner = true
+                        activeProcess = null
+                        activeStdin = null
+                        val pendingId = activeAssistantId
+                        if (pendingId != null && _sessionState.value is SessionState.Thinking) {
+                            pendingIdToFail = pendingId
+                            activeAssistantId = null
+                            if (launchedWithConversationId && !turnReceivedResult) {
+                                _conversationId.value = null
+                                DiagnosticLog.log("Runtime", "Cleared stale conversation ID after early exit")
+                            }
+                        } else if (_sessionState.value !is SessionState.Error) {
+                            shouldSetIdle = true
+                        }
+                    }
+                }
+
+                if (wasOwner) {
+                    AntigravityForegroundService.stop(appContext)
+                    val failedId = pendingIdToFail
+                    if (failedId != null) {
+                        val killHint = if (exit == 9 || exit == 137) {
+                            "\n\n提示：进程可能被系统或三星省电机制终止 (SIGKILL)，请在设置中取消电池限制并将本应用加入「永不休眠应用」。"
+                        } else {
+                            ""
+                        }
+                        val errText = stderrTail.toString().trim()
+                            .ifBlank { "libagy.so 进程提前退出 (exit=$exit)" } + killHint
+                        finishAssistantWithError(failedId, errText)
+                        _sessionState.value = SessionState.Error("exit=$exit")
+                    } else if (shouldSetIdle) {
+                        _sessionState.value = SessionState.Idle
+                    }
+                }
+            }
+        }
+
+        return started to newWriter
+    }
+
+    private fun handleStreamLine(started: Process, line: String) {
+        if (activeProcess !== started) return
+        val event = StreamJsonParser.parseLine(line) ?: return
+        if (activeProcess !== started) return
+
+        when (event) {
+            is StreamEvent.Init -> {
+                synchronized(processLock) {
+                    if (activeProcess !== started) return
+                    if (event.conversationId.isNotBlank()) {
+                        _conversationId.value = event.conversationId
+                    }
+                }
+                DiagnosticLog.log(
+                    "Stream",
+                    "init conv=${event.conversationId.take(8)} tools=${event.tools.size} mode=${event.permissionMode}"
+                )
+            }
+
+            is StreamEvent.AgentTextDelta -> {
+                if (event.textDelta.isEmpty()) return
+                val (targetId, needsSeparator) = synchronized(processLock) {
+                    if (activeProcess !== started) return
+                    val id = activeAssistantId ?: return
+                    val sep = lastAgentStepIndex >= 0 &&
+                        event.stepIndex >= 0 &&
+                        event.stepIndex != lastAgentStepIndex
+                    if (event.stepIndex >= 0) {
+                        lastAgentStepIndex = event.stepIndex
+                    }
+                    id to sep
+                }
+                updateMessage(targetId) { item ->
+                    if (item is ChatItem.AssistantMessage) {
+                        val prefix = if (
+                            needsSeparator &&
+                            item.text.isNotEmpty() &&
+                            !item.text.endsWith("\n\n") &&
+                            !event.textDelta.startsWith("\n\n")
+                        ) {
+                            if (item.text.endsWith("\n") || event.textDelta.startsWith("\n")) "\n" else "\n\n"
+                        } else {
+                            ""
+                        }
+                        item.copy(text = item.text + prefix + event.textDelta, isStreaming = true)
+                    } else item
+                }
+            }
+
+            is StreamEvent.ToolStep -> {
+                val (turnTag, assistantId) = synchronized(processLock) {
+                    if (activeProcess !== started) return
+                    activeTurnTag to activeAssistantId
+                }
+                val cardId = "tool_${turnTag}_${event.stepIndex}"
+                upsertToolCard(
+                    card = ChatItem.ToolCard(
+                        id = cardId,
+                        stepIndex = event.stepIndex,
+                        toolName = event.toolName,
+                        state = event.state,
+                        parametersJson = event.parametersJson,
+                        output = event.output,
+                        errorMessage = event.errorMessage,
+                        durationSeconds = event.durationSeconds
+                    ),
+                    assistantId = assistantId
+                )
+            }
+
+            is StreamEvent.Result -> {
+                val targetId = synchronized(processLock) {
+                    if (activeProcess !== started) return
+                    turnReceivedResult = true
+                    launchedWithConversationId = false
+                    if (event.conversationId.isNotBlank()) {
+                        _conversationId.value = event.conversationId
+                    }
+                    val id = activeAssistantId
+                    activeAssistantId = null
+                    id
+                }
+                if (targetId != null) {
+                    val footerParts = mutableListOf<String>()
+                    event.durationSeconds?.let { footerParts += String.format(Locale.US, "%.1fs", it) }
+                    if (event.totalTokens > 0) footerParts += "${event.totalTokens} tokens"
+                    if (event.status != "SUCCESS") footerParts += event.status
+                    val footer = footerParts.joinToString(" · ").takeIf { it.isNotBlank() }
+
+                    updateMessage(targetId) { item ->
+                        if (item is ChatItem.AssistantMessage) {
+                            val finalText = when {
+                                !event.error.isNullOrBlank() ->
+                                    (item.text.ifBlank { "" } + "\n\n[错误] ${event.error}").trim()
+                                item.text.isBlank() && event.response.isNotBlank() ->
+                                    event.response.trimEnd()
+                                else -> item.text.trimEnd()
+                            }
+                            item.copy(
+                                text = finalText.ifBlank { "(空回复)" },
+                                isStreaming = false,
+                                metaFooter = footer,
+                                isError = !event.error.isNullOrBlank() || event.status != "SUCCESS"
+                            )
+                        } else item
+                    }
+                }
+                synchronized(processLock) {
+                    if (activeProcess === started) {
+                        _sessionState.value = SessionState.Ready
+                    }
+                }
+                AntigravityForegroundService.stop(appContext)
+            }
+
+            is StreamEvent.StepOther -> {
+                DiagnosticLog.log("Stream", "step[${event.stepIndex}] ${event.stepType} (${event.state})")
+            }
+
+            is StreamEvent.Unknown -> {
+                DiagnosticLog.log("agy:raw", event.rawLine.take(160))
+            }
+        }
+    }
+
+    fun stopSession() {
+        ApprovalGate.cancelAll()
+        val procToKill: Process?
+        val stdinToClose: BufferedWriter?
+        val pendingId: String?
+        synchronized(processLock) {
+            procToKill = activeProcess
+            stdinToClose = activeStdin
+            pendingId = activeAssistantId
+            activeProcess = null
+            activeStdin = null
+            activeAssistantId = null
+            lastAgentStepIndex = -1
+        }
+        if (pendingId != null) {
+            updateMessage(pendingId) { item ->
+                if (item is ChatItem.AssistantMessage && item.isStreaming) {
+                    item.copy(
+                        text = item.text.ifBlank { "已手动停止当前任务。" },
+                        isStreaming = false,
+                        metaFooter = "已停止"
+                    )
+                } else item
+            }
+        }
+        _sessionState.value = SessionState.Idle
+        if (initialized) {
+            AntigravityForegroundService.stop(appContext)
+        }
+        if (procToKill != null || stdinToClose != null) {
+            scope.launch {
+                runCatching { procToKill?.destroyForcibly() }
+                runCatching { stdinToClose?.close() }
+            }
+        }
+        DiagnosticLog.log("Runtime", "Session stopped")
+    }
+
+    fun newConversation() {
+        stopSession()
+        _conversationId.value = null
+        _messages.update { emptyList() }
+        DiagnosticLog.log("Runtime", "Started fresh conversation")
+    }
+
+    private fun atomicWriteText(target: File, content: String) {
+        val parent = target.parentFile
+        if (parent != null && !parent.exists()) {
+            parent.mkdirs()
+        }
+        val tmp = File(
+            parent ?: appContext.cacheDir,
+            "${target.name}.${UUID.randomUUID().toString().take(8)}.tmp"
+        )
+        try {
+            tmp.writeText(content, Charsets.UTF_8)
+            if (!tmp.renameTo(target)) {
+                target.writeText(content, Charsets.UTF_8)
+                tmp.delete()
+            }
+        } finally {
+            if (tmp.exists()) {
+                runCatching { tmp.delete() }
+            }
+        }
+    }
+
+    private fun appendNotice(text: String) {
+        _messages.update { it + ChatItem.SystemNotice(text = text) }
+    }
+
+    private fun updateMessage(id: String, transform: (ChatItem) -> ChatItem) {
+        _messages.update { list -> list.map { if (it.id == id) transform(it) else it } }
+    }
+
+    private fun upsertToolCard(card: ChatItem.ToolCard, assistantId: String?) {
+        _messages.update { current ->
+            val existingIdx = current.indexOfFirst { it.id == card.id }
+            if (existingIdx >= 0) {
+                current.toMutableList().apply { set(existingIdx, card) }
+            } else {
+                // Insert tool card right BEFORE the currently streaming assistant bubble for natural reading order
+                val assistantIdx = assistantId?.let { id -> current.indexOfFirst { it.id == id } } ?: -1
+                current.toMutableList().apply {
+                    if (assistantIdx >= 0) add(assistantIdx, card) else add(card)
+                }
+            }
+        }
+    }
+
+    private fun finishAssistantWithError(id: String, errMsg: String) {
+        updateMessage(id) { item ->
+            if (item is ChatItem.AssistantMessage) {
+                item.copy(
+                    text = errMsg,
+                    isStreaming = false,
+                    isError = true,
+                    metaFooter = "执行中断"
+                )
+            } else item
+        }
+    }
+}

@@ -1,0 +1,9 @@
+.gradle/
+.kotlin/
+build/
+app/build/
+local.properties
+*.iml
+.idea/
+app/src/main/jniLibs/arm64-v8a/libagy.so
+releases/

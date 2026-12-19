@@ -1,0 +1,452 @@
+package com.antigravity.samsung.ui
+
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.graphics.Color
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Environment
+import android.os.PersistableBundle
+import android.os.PowerManager
+import android.provider.Settings
+import android.view.View
+import android.widget.Toast
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
+import androidx.appcompat.app.AppCompatActivity
+import androidx.browser.customtabs.CustomTabsIntent
+import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import com.antigravity.samsung.R
+import com.antigravity.samsung.databinding.ActivitySettingsBinding
+import com.antigravity.samsung.runtime.AgyRuntimeManager
+import com.antigravity.samsung.runtime.AppPreferences
+import com.antigravity.samsung.runtime.AuthMode
+import com.antigravity.samsung.runtime.AuthStatus
+import com.antigravity.samsung.runtime.DiagnosticLog
+import com.antigravity.samsung.runtime.ExecutionMode
+import com.antigravity.samsung.runtime.OAuthLoginState
+import com.antigravity.samsung.shizuku.ShizukuBridge
+import com.antigravity.samsung.shizuku.ShizukuState
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
+
+class SettingsActivity : AppCompatActivity() {
+
+    private lateinit var binding: ActivitySettingsBinding
+    private var currentOAuthUrl: String? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
+        )
+        super.onCreate(savedInstanceState)
+        binding = ActivitySettingsBinding.inflate(layoutInflater)
+        setContentView(binding.root)
+
+        applyEdgeToEdgeInsets()
+        populateInitialFields()
+        setupListeners()
+        observeStates()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        ShizukuBridge.refreshState()
+        updatePermissionButtons()
+    }
+
+    override fun onDestroy() {
+        if (isFinishing) {
+            AgyRuntimeManager.cancelOAuthLogin()
+        }
+        super.onDestroy()
+    }
+
+    private fun applyEdgeToEdgeInsets() {
+        ViewCompat.setOnApplyWindowInsetsListener(binding.settingsRoot) { view, windowInsets ->
+            val insets = windowInsets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime()
+            )
+            view.setPadding(insets.left, insets.top, insets.right, insets.bottom)
+            windowInsets
+        }
+    }
+
+    private fun populateInitialFields() {
+        val prefs = AgyRuntimeManager.prefs
+        if (prefs.authMode == AuthMode.GEMINI_API_KEY) {
+            binding.rbApiKey.isChecked = true
+            binding.panelOAuth.visibility = View.GONE
+            binding.panelApiKey.visibility = View.VISIBLE
+        } else {
+            binding.rbOAuth.isChecked = true
+            binding.panelOAuth.visibility = View.VISIBLE
+            binding.panelApiKey.visibility = View.GONE
+        }
+
+        binding.etGeminiApiKey.setText(prefs.geminiApiKey)
+        binding.etGeminiBaseUrl.setText(prefs.geminiBaseUrl)
+        binding.etModelOverride.setText(prefs.modelOverride)
+        binding.etEffortOverride.setText(prefs.reasoningEffort)
+        binding.etWorkspacePath.setText(prefs.workspacePath)
+
+        binding.rgExecutionMode.check(
+            if (AgyRuntimeManager.executionMode.value == ExecutionMode.TURBO) {
+                R.id.rbTurboMode
+            } else {
+                R.id.rbRequestReview
+            }
+        )
+        updatePermissionButtons()
+    }
+
+    private fun updatePermissionButtons() {
+        val hasAllFiles = if (Build.VERSION.SDK_INT >= 30) Environment.isExternalStorageManager() else true
+        binding.btnStoragePerm.text = if (hasAllFiles) "✓ 已有所有文件权限" else "授予所有文件权限"
+
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        val ignoring = pm.isIgnoringBatteryOptimizations(packageName)
+        binding.btnBatteryExempt.text = if (ignoring) "✓ 已取消电池限制" else "取消三星电池限制"
+    }
+
+    private fun setupListeners() {
+        binding.btnBack.setOnClickListener { finish() }
+
+        binding.rgAuthMode.setOnCheckedChangeListener { _, checkedId ->
+            val isApi = checkedId == R.id.rbApiKey
+            binding.panelOAuth.visibility = if (isApi) View.GONE else View.VISIBLE
+            binding.panelApiKey.visibility = if (isApi) View.VISIBLE else View.GONE
+            val mode = if (isApi) AuthMode.GEMINI_API_KEY else AuthMode.OAUTH
+            AgyRuntimeManager.switchAuthMode(mode)
+        }
+
+        binding.btnStartOAuth.setOnClickListener {
+            AgyRuntimeManager.startOAuthLogin()
+        }
+
+        binding.btnOpenOAuthUrl.setOnClickListener {
+            val url = currentOAuthUrl ?: return@setOnClickListener
+            openUrlInBrowser(url)
+        }
+
+        binding.btnSubmitOAuthCode.setOnClickListener {
+            val code = binding.etOAuthCode.text?.toString().orEmpty().trim()
+            if (code.isEmpty()) {
+                Toast.makeText(this, "请先粘贴 Google 授权码", Toast.LENGTH_SHORT).show()
+            } else {
+                AgyRuntimeManager.submitOAuthCode(code)
+            }
+        }
+
+        binding.btnCancelOAuth.setOnClickListener {
+            AgyRuntimeManager.cancelOAuthLogin()
+        }
+
+        binding.btnLogout.setOnClickListener {
+            lifecycleScope.launch {
+                val msg = AgyRuntimeManager.logout()
+                Toast.makeText(this@SettingsActivity, msg, Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        binding.btnSaveApiKey.setOnClickListener {
+            val apiKey = binding.etGeminiApiKey.text?.toString().orEmpty().trim()
+            val baseUrl = binding.etGeminiBaseUrl.text?.toString().orEmpty().trim()
+            if (!AppPreferences.isValidBaseUrl(baseUrl)) {
+                Toast.makeText(
+                    this,
+                    "自定义 Base URL 仅支持 https://（禁止明文 http://）",
+                    Toast.LENGTH_LONG
+                ).show()
+                return@setOnClickListener
+            }
+            AgyRuntimeManager.saveApiKeyConfig(apiKey, baseUrl)
+            Toast.makeText(this, "已保存 Gemini API Key 配置", Toast.LENGTH_SHORT).show()
+        }
+
+        binding.btnAuthorizeShizuku.setOnClickListener { handleShizukuTap() }
+
+        binding.btnTestShizuku.setOnClickListener {
+            binding.tvShizukuTestOutput.visibility = View.VISIBLE
+            binding.tvShizukuTestOutput.text = "正在通过 Shizuku 执行 `id && uname -a`…"
+            lifecycleScope.launch {
+                val res = ShizukuBridge.exec("id && uname -a && getprop ro.product.model", null, 15)
+                val summary = buildString {
+                    appendLine("exit=${res.exitCode} uid=${res.uid} (${res.durationMs}ms)")
+                    if (res.stdout.isNotBlank()) appendLine(res.stdout.trim())
+                    if (res.stderr.isNotBlank()) appendLine("stderr: ${res.stderr.trim()}")
+                }
+                binding.tvShizukuTestOutput.text = summary.trim()
+            }
+        }
+
+        binding.btnStoragePerm.setOnClickListener {
+            if (Build.VERSION.SDK_INT >= 30) {
+                runCatching {
+                    val intent = Intent(
+                        Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                        Uri.parse("package:$packageName")
+                    )
+                    startActivity(intent)
+                }.onFailure {
+                    startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                }
+            } else {
+                Toast.makeText(this, "当前 Android 版本已默认支持外部存储访问", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        binding.btnBatteryExempt.setOnClickListener {
+            runCatching {
+                val intent = Intent(
+                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:$packageName")
+                )
+                startActivity(intent)
+            }.onFailure {
+                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            }
+        }
+
+        binding.rgExecutionMode.setOnCheckedChangeListener { _, checkedId ->
+            if (checkedId == R.id.rbTurboMode) {
+                MaterialAlertDialogBuilder(this)
+                    .setTitle("启用 Turbo Mode？")
+                    .setMessage("Turbo Mode 仅在本次 App 运行期间生效（Shizuku 高权限命令和本地写入将自动放行），重启 App 后会自动恢复为 Request Review。点击下方「保存配置」后生效。")
+                    .setPositiveButton("确定选择", null)
+                    .setNegativeButton("取消") { _, _ ->
+                        binding.rgExecutionMode.check(R.id.rbRequestReview)
+                    }
+                    .setOnCancelListener {
+                        binding.rgExecutionMode.check(R.id.rbRequestReview)
+                    }
+                    .show()
+            }
+        }
+
+        binding.btnSaveRuntimeConfig.setOnClickListener {
+            val model = binding.etModelOverride.text?.toString().orEmpty()
+            val effort = binding.etEffortOverride.text?.toString().orEmpty()
+            val workspace = binding.etWorkspacePath.text?.toString().orEmpty()
+            val mode = if (binding.rgExecutionMode.checkedRadioButtonId == R.id.rbTurboMode) {
+                ExecutionMode.TURBO
+            } else {
+                ExecutionMode.REQUEST_REVIEW
+            }
+            AgyRuntimeManager.applySettingsAndRestart(model, effort, workspace, mode)
+            updateBinarySummary(AgyRuntimeManager.agyVersion.value, AgyRuntimeManager.mcpPort.value)
+            val saveMsg = if (mode == ExecutionMode.TURBO) {
+                "配置已保存（Turbo Mode 仅本次运行生效，重启后自动恢复 Request Review）"
+            } else {
+                "配置已保存，下次发送消息将按新参数启动 agy"
+            }
+            Toast.makeText(this, saveMsg, Toast.LENGTH_SHORT).show()
+        }
+
+        binding.btnProbeBinary.setOnClickListener {
+            lifecycleScope.launch {
+                val out = AgyRuntimeManager.probeVersion()
+                Toast.makeText(this@SettingsActivity, "libagy.so: $out", Toast.LENGTH_LONG).show()
+            }
+        }
+
+        binding.btnCopyLogs.setOnClickListener {
+            val lines = DiagnosticLog.lines.value
+            val logs = lines.joinToString("\n")
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            val clip = ClipData.newPlainText("Antigravity Diagnostics", logs)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                clip.description.extras = PersistableBundle().apply {
+                    putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                }
+            }
+            cm.setPrimaryClip(clip)
+            Toast.makeText(this, "已复制 ${lines.size} 行诊断日志", Toast.LENGTH_SHORT).show()
+        }
+
+        binding.btnClearLogs.setOnClickListener {
+            DiagnosticLog.clear()
+        }
+    }
+
+    private fun handleShizukuTap() {
+        when (ShizukuBridge.state.value) {
+            is ShizukuState.NotInstalled -> {
+                Toast.makeText(
+                    this,
+                    "未检测到 Shizuku，请在 Google Play / GitHub 安装并开启无线调试",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+            is ShizukuState.NotRunning -> {
+                Toast.makeText(
+                    this,
+                    "请先打开 Shizuku App 并通过「无线调试」启动服务",
+                    Toast.LENGTH_LONG
+                ).show()
+                val launchIntent = packageManager.getLaunchIntentForPackage(ShizukuBridge.SHIZUKU_PACKAGE)
+                if (launchIntent != null) startActivity(launchIntent)
+            }
+            is ShizukuState.Ready -> {
+                Toast.makeText(this, "Shizuku ADB 权限已连接！", Toast.LENGTH_SHORT).show()
+            }
+            else -> {
+                ShizukuBridge.requestPermission()
+            }
+        }
+    }
+
+    private fun openUrlInBrowser(url: String) {
+        runCatching {
+            CustomTabsIntent.Builder().build().launchUrl(this, Uri.parse(url))
+        }.onFailure {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        }
+    }
+
+    private fun renderAuthStatus(st: AuthStatus) {
+        when (st) {
+            is AuthStatus.Checking -> {
+                binding.tvAuthStatus.text = "当前状态：检测中…"
+                binding.tvAuthStatus.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
+            }
+            is AuthStatus.SignedIn -> {
+                binding.tvAuthStatus.text = "当前状态：✓ ${st.detail}"
+                binding.tvAuthStatus.setTextColor(ContextCompat.getColor(this, R.color.accent_mint))
+            }
+            is AuthStatus.SignedOut -> {
+                binding.tvAuthStatus.text = "当前状态：未登录（${st.detail}）"
+                binding.tvAuthStatus.setTextColor(ContextCompat.getColor(this, R.color.accent_amber))
+            }
+        }
+    }
+
+    private fun renderOAuthState(st: OAuthLoginState) {
+        when (st) {
+            is OAuthLoginState.Idle -> {
+                currentOAuthUrl = null
+                binding.tvOAuthStatus.visibility = View.GONE
+                binding.btnOpenOAuthUrl.visibility = View.GONE
+                binding.panelOAuthCode.visibility = View.GONE
+                binding.btnCancelOAuth.visibility = View.GONE
+            }
+            is OAuthLoginState.Launching -> {
+                currentOAuthUrl = null
+                binding.tvOAuthStatus.visibility = View.VISIBLE
+                binding.tvOAuthStatus.text = "正在启动 `agy login --no-browser` 生成授权链接…"
+                binding.btnOpenOAuthUrl.visibility = View.GONE
+                binding.panelOAuthCode.visibility = View.GONE
+                binding.btnCancelOAuth.visibility = View.VISIBLE
+            }
+            is OAuthLoginState.WaitingForCode -> {
+                currentOAuthUrl = st.authUrl
+                binding.tvOAuthStatus.visibility = View.VISIBLE
+                binding.tvOAuthStatus.text = "步骤 1：点击下方按钮在浏览器完成 Google 登录\n步骤 2：复制页面上的授权码粘贴到下方并提交\n\nURL: ${st.authUrl}"
+                binding.btnOpenOAuthUrl.visibility = View.VISIBLE
+                binding.panelOAuthCode.visibility = View.VISIBLE
+                binding.btnCancelOAuth.visibility = View.VISIBLE
+            }
+            is OAuthLoginState.Verifying -> {
+                binding.tvOAuthStatus.visibility = View.VISIBLE
+                binding.tvOAuthStatus.text = "正在向 Google 校验授权码…"
+                binding.btnOpenOAuthUrl.visibility = View.GONE
+                binding.panelOAuthCode.visibility = View.GONE
+                binding.btnCancelOAuth.visibility = View.VISIBLE
+            }
+            is OAuthLoginState.Success -> {
+                currentOAuthUrl = null
+                binding.etOAuthCode.setText("")
+                binding.tvOAuthStatus.visibility = View.VISIBLE
+                binding.tvOAuthStatus.text = "✓ ${st.message}"
+                binding.btnOpenOAuthUrl.visibility = View.GONE
+                binding.panelOAuthCode.visibility = View.GONE
+                binding.btnCancelOAuth.visibility = View.GONE
+            }
+            is OAuthLoginState.Failed -> {
+                currentOAuthUrl = null
+                binding.tvOAuthStatus.visibility = View.VISIBLE
+                binding.tvOAuthStatus.text = "✗ ${st.message}"
+                binding.btnOpenOAuthUrl.visibility = View.GONE
+                binding.panelOAuthCode.visibility = View.GONE
+                binding.btnCancelOAuth.visibility = View.GONE
+            }
+        }
+    }
+
+    private fun renderShizukuDetail(sh: ShizukuState) {
+        binding.tvShizukuDetail.text = when (sh) {
+            is ShizukuState.Ready ->
+                "✓ 已连接 Shizuku（uid=${sh.uid}, v${sh.shizukuVersion}），Antigravity 可直接调用 ADB 级 shell！"
+            is ShizukuState.PermissionDenied ->
+                "Shizuku 已运行，请点击下方「授权 Shizuku」授予本 App ADB 权限。"
+            is ShizukuState.NotRunning ->
+                "检测到已安装 Shizuku，但服务未运行。请先在 Shizuku 中开启「通过无线调试启动」。"
+            is ShizukuState.NotInstalled ->
+                "未检测到 Shizuku App。安装 Shizuku 后即可免 Root 给 Antigravity 提供 ADB shell 权限。"
+            is ShizukuState.Connecting ->
+                "正在绑定 Shizuku UserService…"
+            is ShizukuState.Error ->
+                "Shizuku 异常：${sh.message}"
+        }
+    }
+
+    private fun updateBinarySummary(ver: String, port: Int) {
+        val bin = AgyRuntimeManager.agyBinaryFile()
+        val mcpLine = if (port > 0) "http://127.0.0.1:$port/mcp" else "启动中…"
+        binding.tvBinarySummary.text =
+            "Binary: ${bin.absolutePath} (exists=${bin.exists()}, version=$ver)\n" +
+            "MCP: $mcpLine\n" +
+            "Workspace: ${AgyRuntimeManager.workspaceDir().absolutePath}"
+    }
+
+    private fun observeStates() {
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                launch {
+                    AgyRuntimeManager.authStatus.collect { st ->
+                        renderAuthStatus(st)
+                    }
+                }
+
+                launch {
+                    AgyRuntimeManager.oauthState.collect { st ->
+                        renderOAuthState(st)
+                    }
+                }
+
+                launch {
+                    ShizukuBridge.state.collect { sh ->
+                        renderShizukuDetail(sh)
+                    }
+                }
+
+                launch {
+                    combine(
+                        AgyRuntimeManager.agyVersion,
+                        AgyRuntimeManager.mcpPort
+                    ) { ver, port -> ver to port }.collect { (ver, port) ->
+                        updateBinarySummary(ver, port)
+                    }
+                }
+
+                launch {
+                    DiagnosticLog.lines.collect { lines ->
+                        binding.tvDiagnosticsLog.text =
+                            if (lines.isEmpty()) "(暂无日志)" else lines.takeLast(80).joinToString("\n")
+                    }
+                }
+            }
+        }
+    }
+}
