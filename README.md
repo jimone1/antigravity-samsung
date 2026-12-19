@@ -27,15 +27,25 @@
    - **Google Antigravity 账号 OAuth**：内置 `agy login --no-browser` 向导，一键打开浏览器登录并回填授权码，支持随时取消进行中的登录流程。
    - **Gemini API Key**：自动同步 `~/.gemini/antigravity-cli/settings.json` (`"modelProvider": "gemini"`) 并注入 `GEMINI_API_KEY`。
 
+## v1.3.0：Projects & 对话侧边栏、本机/远程切换与双向 Remote Control
+
+- **左侧 Projects & 对话抽屉（Navigation Drawer）**：点击左上角 `☰` 按钮或从屏幕左边缘右滑打开，集中管理多项目（切换/新建项目）与历史对话列表，支持实时关键词搜索、一键同步远端/本地会话、发起新对话与删除历史记录。
+- **本机三星 vs Remote Agent 执行目标切换**：点击顶部状态栏 `📱 本机三星` / `☁️ Remote Agent` 胶囊或在侧边栏直接切换：
+  - **📱 本机三星**：在手机本地 ARM64 CPU 上运行 `libagy.so`，直接调用本机 Shizuku ADB MCP 工具。
+  - **☁️ Remote Agent**：连接云端/远端 Antigravity Agent 处理重型代码与多仓库任务，对话记录按项目归档同步。
+- **🌐 Remote Hub 与双向 Remote Control**：
+  - 在侧边栏或 **权限 / 登录 → 4. Remote Hub & 双向 Remote Control** 中可一键打开 **Remote Hub (Web)** 管理远端 Agent 会话。
+  - 支持一键开关并刷新本机 `agy remote-control` 状态，让你既能从三星手机遥控远端 Agent，也能从桌面端 / Web 反向连接并控制这台三星手机上的 Antigravity 运行时。
+
 ## 双层自进化架构（Layer 1 热加载 + Layer 2 云端自迭代）
 
 ### Layer 1：热加载动态插件与沙箱 Mini-App 面板
 - **无需重新编译 APK 即可即时扩展**：Antigravity 可在运行时动态注册自定义 MCP 工具、快捷指令与交互式 **Mini-App HTML/JS 面板**，立即生效并显示在主界面顶部 `🧩 面板 (N)` 状态胶囊中。
-- **沙箱 WebView 隔离**：Mini-App 运行在独立的 `MiniAppActivity` 沙箱 WebView 中（`file://` 隔离、无危险通用文件访问），支持一键刷新、删除，并可在 **权限 / 登录 → 4. 自迭代升级与热加载扩展** 中随时查看扩展数量或「清空全部自定义扩展」。
+- **沙箱 WebView 隔离**：Mini-App 运行在独立的 `MiniAppActivity` 沙箱 WebView 中（`file://` 隔离、无危险通用文件访问），支持一键刷新、删除，并可在 **权限 / 登录 → 5. 自迭代升级与热加载扩展** 中随时查看扩展数量或「清空全部自定义扩展」。
 
 ### Layer 2：GitHub Actions 云端自编译 + Shizuku 一键升级与回滚
-- **云端 CI/CD 流水线（`.github/workflows/self-upgrade.yml`）**：向 `self-improve/**` 分支推送代码、打 `v*` 标签或通过 `workflow_dispatch`（严格校验 `release_tag` 格式）即可在 GitHub Actions 上自动拉取 `libagy.so`、运行单元测试、签名构建 `app-release.apk`、生成 `latest.json` 与 `SHA-256` 校验和并发布 GitHub Release。
-- **手机端校验与安装**：在 **权限 / 登录 → 4. 自迭代升级与热加载扩展** 中配置 GitHub 仓库（默认 `jimone1/antigravity-samsung`）与可选 Token 后，可一键 **检查更新**、校验 SHA-256 后 **下载并升级**（优先通过 Shizuku `pm install` 静默覆盖安装，无 Shizuku 时通过受限 `FileProvider` 仅暴露 `files/updates/` 目录拉起系统安装器）。
+- **云端 CI/CD 流水线（`.github/workflows/self-upgrade.yml`）**：分为零密钥的 `test` 任务（`main` / `self-improve/**` / PR）与受 `production-release` 环境保护的 `release` 任务（仅 `v*` 标签或 `workflow_dispatch`），拉取固定版本与 SHA-512 的 `libagy.so`、运行单元测试、强制正式签名构建 `app-release.apk`、生成 `latest.json` 与 `SHA-256` 校验和并发布不可变 GitHub Release。
+- **手机端校验与安装**：在 **权限 / 登录 → 5. 自迭代升级与热加载扩展** 中配置 GitHub 仓库（默认 `jimone1/antigravity-samsung`）与可选 Token 后，可一键 **检查更新**、校验 SHA-256 后 **下载并升级**（优先通过 Shizuku `pm install` 静默覆盖安装，无 Shizuku 时通过受限 `FileProvider` 仅暴露 `files/updates/` 目录拉起系统安装器）。
 - **一键回滚（Rollback）**：升级前自动备份当前 APK 到安全目录，若新版本异常，可在设置页或安全模式横幅点击 **回滚上一版** 恢复。
 
 ### 安全模式（Safe Mode）

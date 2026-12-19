@@ -1,21 +1,32 @@
 package com.antigravity.samsung.ui
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.graphics.Color
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.text.method.ScrollingMovementMethod
 import android.view.View
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.content.ContextCompat
+import androidx.core.view.GravityCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.widget.doAfterTextChanged
+import androidx.drawerlayout.widget.DrawerLayout
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -23,25 +34,40 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import com.antigravity.samsung.R
 import com.antigravity.samsung.databinding.ActivityMainBinding
 import com.antigravity.samsung.runtime.AgyRuntimeManager
+import com.antigravity.samsung.runtime.AppPreferences
 import com.antigravity.samsung.runtime.ApprovalGate
 import com.antigravity.samsung.runtime.AuthStatus
 import com.antigravity.samsung.runtime.CrashGuard
 import com.antigravity.samsung.runtime.ExecutionMode
 import com.antigravity.samsung.runtime.PendingToolApproval
 import com.antigravity.samsung.runtime.QuickPromptSpec
+import com.antigravity.samsung.runtime.SessionRecord
 import com.antigravity.samsung.runtime.SessionState
+import com.antigravity.samsung.runtime.SessionStore
 import com.antigravity.samsung.shizuku.ShizukuBridge
 import com.antigravity.samsung.shizuku.ShizukuState
 import com.google.android.material.chip.Chip
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityMainBinding
     private lateinit var adapter: ChatAdapter
+    private lateinit var drawerAdapter: DrawerSessionAdapter
+    private val searchQuery = MutableStateFlow("")
     private var forceScrollNextUpdate = false
+
+    private val drawerBackCallback = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() {
+            if (binding.drawerLayout.isDrawerOpen(GravityCompat.START)) {
+                binding.drawerLayout.closeDrawer(GravityCompat.START)
+            }
+        }
+    }
 
     private val notifPermLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -62,6 +88,7 @@ class MainActivity : AppCompatActivity() {
         }
         scheduleHealthMark()
         setupChatList()
+        setupDrawer()
         renderQuickPrompts(AgyRuntimeManager.pluginStore.quickPrompts.value)
         setupActions()
         observeState()
@@ -87,6 +114,19 @@ class MainActivity : AppCompatActivity() {
             view.setPadding(insets.left, insets.top, insets.right, insets.bottom)
             windowInsets
         }
+        ViewCompat.setOnApplyWindowInsetsListener(binding.navDrawerContainer) { view, windowInsets ->
+            val insets = windowInsets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime()
+            )
+            val isRtl = view.layoutDirection == View.LAYOUT_DIRECTION_RTL
+            view.setPadding(
+                if (isRtl) 0 else insets.left,
+                insets.top,
+                if (isRtl) insets.right else 0,
+                insets.bottom
+            )
+            windowInsets
+        }
     }
 
     private fun requestNotificationPermissionIfNeeded() {
@@ -107,6 +147,46 @@ class MainActivity : AppCompatActivity() {
         binding.rvChat.adapter = adapter
         binding.rvChat.itemAnimator = null
         binding.tvApprovalDetail.movementMethod = ScrollingMovementMethod()
+    }
+
+    private fun setupDrawer() {
+        drawerAdapter = DrawerSessionAdapter(
+            onOpen = { record ->
+                confirmIfThinking("打开历史对话") {
+                    AgyRuntimeManager.openConversation(record)
+                    binding.drawerLayout.closeDrawer(GravityCompat.START)
+                }
+            },
+            onDelete = { record ->
+                confirmDeleteSession(record)
+            }
+        )
+        binding.rvDrawerSessions.layoutManager = LinearLayoutManager(this)
+        binding.rvDrawerSessions.adapter = drawerAdapter
+        binding.rvDrawerSessions.itemAnimator = null
+
+        onBackPressedDispatcher.addCallback(this, drawerBackCallback)
+        binding.drawerLayout.addDrawerListener(object : DrawerLayout.SimpleDrawerListener() {
+            override fun onDrawerSlide(drawerView: View, slideOffset: Float) {
+                drawerBackCallback.isEnabled = slideOffset > 0f
+            }
+
+            override fun onDrawerOpened(drawerView: View) {
+                drawerBackCallback.isEnabled = true
+            }
+
+            override fun onDrawerClosed(drawerView: View) {
+                drawerBackCallback.isEnabled = false
+                binding.etSearchSessions.clearFocus()
+                val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                imm?.hideSoftInputFromWindow(drawerView.windowToken, 0)
+            }
+        })
+        drawerBackCallback.isEnabled = binding.drawerLayout.isDrawerOpen(GravityCompat.START)
+
+        binding.etSearchSessions.doAfterTextChanged { editable ->
+            searchQuery.value = editable?.toString().orEmpty().trim()
+        }
     }
 
     private fun renderQuickPrompts(customPrompts: List<QuickPromptSpec>) {
@@ -142,12 +222,45 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupActions() {
+        binding.btnDrawerMenu.setOnClickListener {
+            drawerBackCallback.isEnabled = true
+            binding.drawerLayout.openDrawer(GravityCompat.START)
+            AgyRuntimeManager.refreshConversationsFromCli()
+        }
+        binding.btnDrawerRemoteHub.setOnClickListener {
+            openUrlInBrowser(AppPreferences.REMOTE_HUB_URL)
+        }
+        binding.btnDrawerTargetLocal.setOnClickListener {
+            if (AgyRuntimeManager.isRemoteAgentMode.value) {
+                requestSwitchTargetMode(remoteAgent = false)
+            }
+        }
+        binding.btnDrawerTargetRemote.setOnClickListener {
+            if (!AgyRuntimeManager.isRemoteAgentMode.value) {
+                requestSwitchTargetMode(remoteAgent = true)
+            }
+        }
+        binding.btnDrawerPickProject.setOnClickListener { showProjectPickerDialog() }
+        binding.btnRefreshSessions.setOnClickListener {
+            AgyRuntimeManager.refreshConversationsFromCli()
+        }
+        binding.btnDrawerNewChat.setOnClickListener {
+            confirmIfThinking("开启新对话") {
+                AgyRuntimeManager.newConversation()
+                binding.drawerLayout.closeDrawer(GravityCompat.START)
+                Toast.makeText(this, "已开启新对话", Toast.LENGTH_SHORT).show()
+            }
+        }
+
         binding.btnSettings.setOnClickListener { openSettings() }
         binding.btnQuickLogin.setOnClickListener { openSettings() }
         binding.pillAuth.setOnClickListener { openSettings() }
         binding.pillMcp.setOnClickListener { openSettings() }
 
         binding.pillMode.setOnClickListener { toggleExecutionMode() }
+        binding.pillTarget.setOnClickListener {
+            requestSwitchTargetMode(remoteAgent = !AgyRuntimeManager.isRemoteAgentMode.value)
+        }
         binding.pillShizuku.setOnClickListener { handleShizukuTap() }
         binding.btnQuickAuthorizeShizuku.setOnClickListener { handleShizukuTap() }
         binding.pillMiniApps.setOnClickListener { openMiniAppsPicker() }
@@ -160,8 +273,10 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.btnNewChat.setOnClickListener {
-            AgyRuntimeManager.newConversation()
-            Toast.makeText(this, "已开启新对话", Toast.LENGTH_SHORT).show()
+            confirmIfThinking("开启新对话") {
+                AgyRuntimeManager.newConversation()
+                Toast.makeText(this, "已开启新对话", Toast.LENGTH_SHORT).show()
+            }
         }
 
         binding.btnSendOrStop.setOnClickListener {
@@ -169,6 +284,139 @@ class MainActivity : AppCompatActivity() {
                 AgyRuntimeManager.stopSession()
             } else {
                 submitComposer()
+            }
+        }
+    }
+
+    private fun confirmIfThinking(actionDesc: String, onProceed: () -> Unit) {
+        if (AgyRuntimeManager.sessionState.value !is SessionState.Thinking) {
+            onProceed()
+            return
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle("中断当前任务？")
+            .setMessage("Antigravity 正在执行当前任务，$actionDesc 将停止当前会话。确认继续？")
+            .setNegativeButton("取消", null)
+            .setPositiveButton("确认继续") { _, _ -> onProceed() }
+            .show()
+    }
+
+    private fun requestSwitchTargetMode(remoteAgent: Boolean) {
+        if (AgyRuntimeManager.isRemoteAgentMode.value == remoteAgent) return
+        val targetLabel = if (remoteAgent) "☁️ Remote Agent" else "📱 本机三星"
+        confirmIfThinking("切换为「$targetLabel」") {
+            performSwitchTargetMode(remoteAgent)
+        }
+    }
+
+    private fun performSwitchTargetMode(remoteAgent: Boolean) {
+        AgyRuntimeManager.switchTargetMode(remoteAgent)
+        val msg = if (remoteAgent) {
+            "已切换为 ☁️ Remote Agent 云端代理模式"
+        } else {
+            "已切换为 📱 本机三星设备模式"
+        }
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun showProjectPickerDialog() {
+        val savedProjects = AgyRuntimeManager.sessionStore.projects.value
+        val active = AgyRuntimeManager.activeProject.value
+
+        val items = mutableListOf<String>()
+        items.add("+ 新建 Project…")
+        items.add(if (active.isBlank()) "✓ 默认项目（不指定）" else "默认项目（不指定）")
+        for (proj in savedProjects) {
+            items.add(if (proj == active) "✓ $proj" else proj)
+        }
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle("切换或新建 Project")
+            .setItems(items.toTypedArray()) { _, which ->
+                when (which) {
+                    0 -> showCreateProjectDialog()
+                    1 -> {
+                        if (active.isNotBlank()) {
+                            confirmIfThinking("切换为默认项目") {
+                                AgyRuntimeManager.selectProject("")
+                                Toast.makeText(this, "已切换为默认项目", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                    else -> {
+                        val selected = savedProjects[which - 2]
+                        if (selected != active) {
+                            confirmIfThinking("切换项目至「$selected」") {
+                                AgyRuntimeManager.selectProject(selected)
+                                Toast.makeText(this, "已切换项目：$selected", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                }
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun showCreateProjectDialog() {
+        val density = resources.displayMetrics.density
+        val padH = (20 * density).toInt()
+        val padV = (8 * density).toInt()
+
+        val input = EditText(this).apply {
+            hint = "输入新项目名称（例如 samsung-agent）"
+            isSingleLine = true
+            setTextColor(ContextCompat.getColor(context, R.color.text_primary))
+            setHintTextColor(ContextCompat.getColor(context, R.color.text_muted))
+        }
+        val container = FrameLayout(this).apply {
+            setPadding(padH, padV, padH, 0)
+            addView(input)
+        }
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle("新建 Project")
+            .setView(container)
+            .setNegativeButton("取消", null)
+            .setPositiveButton("创建并切换") { _, _ ->
+                val name = input.text?.toString().orEmpty().trim()
+                if (!SessionStore.isValidProjectName(name)) {
+                    Toast.makeText(
+                        this,
+                        "项目名称无效（1–64 字符，不能以 - 开头，不允许包含 .. 或控制字符）",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    return@setPositiveButton
+                }
+                confirmIfThinking("创建并切换至项目「$name」") {
+                    AgyRuntimeManager.selectProject(name, createNew = true)
+                    Toast.makeText(this, "已创建并切换至项目：$name", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .show()
+    }
+
+    private fun confirmDeleteSession(record: SessionRecord) {
+        val label = record.title.ifBlank { record.id.take(12) }
+        MaterialAlertDialogBuilder(this)
+            .setTitle("删除历史对话？")
+            .setMessage("确认删除「$label」的本地记录与聊天缓存？")
+            .setNegativeButton("取消", null)
+            .setPositiveButton("删除") { _, _ ->
+                AgyRuntimeManager.deleteConversation(record.id)
+                Toast.makeText(this, "已删除对话记录", Toast.LENGTH_SHORT).show()
+            }
+            .show()
+    }
+
+    private fun openUrlInBrowser(url: String) {
+        runCatching {
+            CustomTabsIntent.Builder().build().launchUrl(this, Uri.parse(url))
+        }.onFailure {
+            runCatching {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            }.onFailure { err ->
+                Toast.makeText(this, "无法打开浏览器：${err.message}", Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -312,6 +560,41 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun renderTargetMode(isRemote: Boolean) {
+        val accentBlue = ContextCompat.getColor(this, R.color.accent_blue)
+        val accentMint = ContextCompat.getColor(this, R.color.accent_mint)
+        val bgCanvas = ContextCompat.getColor(this, R.color.bg_canvas)
+        val bgElevated = ContextCompat.getColor(this, R.color.bg_surface_elevated)
+        val textPrimary = ContextCompat.getColor(this, R.color.text_primary)
+        val strokeSubtle = ContextCompat.getColor(this, R.color.stroke_subtle)
+
+        if (isRemote) {
+            binding.pillTarget.text = "☁️ Remote Agent"
+            binding.pillTarget.setTextColor(accentBlue)
+            binding.etPrompt.hint = "向云端 Remote Agent 下达任务…"
+
+            binding.btnDrawerTargetRemote.backgroundTintList = ColorStateList.valueOf(accentBlue)
+            binding.btnDrawerTargetRemote.setTextColor(bgCanvas)
+            binding.btnDrawerTargetRemote.strokeColor = ColorStateList.valueOf(accentBlue)
+
+            binding.btnDrawerTargetLocal.backgroundTintList = ColorStateList.valueOf(bgElevated)
+            binding.btnDrawerTargetLocal.setTextColor(textPrimary)
+            binding.btnDrawerTargetLocal.strokeColor = ColorStateList.valueOf(strokeSubtle)
+        } else {
+            binding.pillTarget.text = "📱 本机三星"
+            binding.pillTarget.setTextColor(accentMint)
+            binding.etPrompt.hint = "给三星手机上的 Antigravity 下达任务…"
+
+            binding.btnDrawerTargetLocal.backgroundTintList = ColorStateList.valueOf(accentMint)
+            binding.btnDrawerTargetLocal.setTextColor(bgCanvas)
+            binding.btnDrawerTargetLocal.strokeColor = ColorStateList.valueOf(accentMint)
+
+            binding.btnDrawerTargetRemote.backgroundTintList = ColorStateList.valueOf(bgElevated)
+            binding.btnDrawerTargetRemote.setTextColor(textPrimary)
+            binding.btnDrawerTargetRemote.strokeColor = ColorStateList.valueOf(strokeSubtle)
+        }
+    }
+
     private fun renderPendingApproval(req: PendingToolApproval?) {
         if (req == null) {
             binding.panelApproval.visibility = View.GONE
@@ -405,6 +688,58 @@ class MainActivity : AppCompatActivity() {
                 launch {
                     AgyRuntimeManager.executionMode.collect { mode ->
                         renderExecutionMode(mode)
+                    }
+                }
+
+                launch {
+                    AgyRuntimeManager.isRemoteAgentMode.collect { isRemote ->
+                        renderTargetMode(isRemote)
+                    }
+                }
+
+                launch {
+                    AgyRuntimeManager.activeProject.collect { project ->
+                        binding.tvDrawerActiveProject.text =
+                            "当前项目：${project.ifBlank { "默认项目" }}"
+                    }
+                }
+
+                launch {
+                    AgyRuntimeManager.isSyncingSessions.collect { syncing ->
+                        binding.btnRefreshSessions.isEnabled = !syncing
+                        binding.btnRefreshSessions.text = if (syncing) "同步中" else "同步"
+                    }
+                }
+
+                launch {
+                    combine(
+                        AgyRuntimeManager.sessionStore.sessions,
+                        AgyRuntimeManager.conversationId,
+                        searchQuery
+                    ) { sessions, activeId, query ->
+                        Triple(sessions, activeId, query)
+                    }.collect { (sessions, activeId, query) ->
+                        val filtered = if (query.isBlank()) {
+                            sessions
+                        } else {
+                            sessions.filter { rec ->
+                                rec.title.contains(query, ignoreCase = true) ||
+                                    rec.project.contains(query, ignoreCase = true) ||
+                                    rec.id.contains(query, ignoreCase = true)
+                            }
+                        }
+                        drawerAdapter.activeSessionId = activeId
+                        drawerAdapter.submitList(filtered)
+                        if (filtered.isEmpty()) {
+                            binding.tvDrawerEmpty.visibility = View.VISIBLE
+                            binding.tvDrawerEmpty.text = if (query.isNotBlank()) {
+                                "未找到匹配「$query」的对话"
+                            } else {
+                                "暂无历史对话，点「同步」拉取或直接开始聊天"
+                            }
+                        } else {
+                            binding.tvDrawerEmpty.visibility = View.GONE
+                        }
                     }
                 }
 

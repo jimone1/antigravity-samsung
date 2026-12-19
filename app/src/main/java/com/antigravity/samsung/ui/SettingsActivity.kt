@@ -5,6 +5,7 @@ import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
@@ -60,6 +61,9 @@ class SettingsActivity : AppCompatActivity() {
         populateInitialFields()
         setupListeners()
         observeStates()
+        if (savedInstanceState == null) {
+            AgyRuntimeManager.refreshRemoteControlStatus()
+        }
     }
 
     override fun onResume() {
@@ -269,7 +273,35 @@ class SettingsActivity : AppCompatActivity() {
             Toast.makeText(this, saveMsg, Toast.LENGTH_SHORT).show()
         }
 
-        // Card 4: Self-Upgrade & Dynamic Plugins
+        // Card 4: Remote Hub & Bidirectional Remote Control
+        binding.btnOpenRemoteHub.setOnClickListener {
+            openUrlInBrowser(AppPreferences.REMOTE_HUB_URL)
+        }
+
+        binding.btnRefreshRemoteControl.setOnClickListener {
+            if (AgyRuntimeManager.isRemoteControlBusy.value) return@setOnClickListener
+            AgyRuntimeManager.refreshRemoteControlStatus()
+        }
+
+        binding.btnToggleRemoteControl.setOnClickListener {
+            if (AgyRuntimeManager.isRemoteControlBusy.value) return@setOnClickListener
+            if (AgyRuntimeManager.isRemoteControlRunning.value) {
+                AgyRuntimeManager.stopRemoteControl()
+                Toast.makeText(this, "正在停止本机 Remote Control…", Toast.LENGTH_SHORT).show()
+            } else {
+                MaterialAlertDialogBuilder(this)
+                    .setTitle("开启本机 Remote Control？")
+                    .setMessage("开启后，登录同一 Google 账号的电脑/网页端将可以远程控制这台三星手机上的 Antigravity。")
+                    .setNegativeButton("取消", null)
+                    .setPositiveButton("确认开启") { _, _ ->
+                        AgyRuntimeManager.startRemoteControl()
+                        Toast.makeText(this, "正在开启本机 Remote Control…", Toast.LENGTH_SHORT).show()
+                    }
+                    .show()
+            }
+        }
+
+        // Card 5: Self-Upgrade & Dynamic Plugins
         binding.btnResetPlugins.setOnClickListener {
             MaterialAlertDialogBuilder(this)
                 .setTitle("清空全部自定义扩展？")
@@ -308,7 +340,7 @@ class SettingsActivity : AppCompatActivity() {
             startRollbackFlow()
         }
 
-        // Card 5: Diagnostics & Live Logs
+        // Card 6: Diagnostics & Live Logs
         binding.btnProbeBinary.setOnClickListener {
             lifecycleScope.launch {
                 val out = AgyRuntimeManager.probeVersion()
@@ -459,7 +491,11 @@ class SettingsActivity : AppCompatActivity() {
         runCatching {
             CustomTabsIntent.Builder().build().launchUrl(this, Uri.parse(url))
         }.onFailure {
-            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            runCatching {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            }.onFailure { err ->
+                Toast.makeText(this, "无法打开浏览器：${err.message}", Toast.LENGTH_LONG).show()
+            }
         }
     }
 
@@ -576,6 +612,36 @@ class SettingsActivity : AppCompatActivity() {
                 launch {
                     ShizukuBridge.state.collect { sh ->
                         renderShizukuDetail(sh)
+                    }
+                }
+
+                launch {
+                    combine(
+                        AgyRuntimeManager.isRemoteControlRunning,
+                        AgyRuntimeManager.remoteControlStatus
+                    ) { running, status ->
+                        running to status
+                    }.collect { (running, status) ->
+                        val header = if (running) "● 运行中" else "○ 未运行"
+                        binding.tvRemoteControlStatus.text = "$header\n$status".trim()
+                        binding.btnToggleRemoteControl.text = if (running) {
+                            "停止本机 Remote Control"
+                        } else {
+                            "开启本机 Remote Control"
+                        }
+                        val tintColor = ContextCompat.getColor(
+                            this@SettingsActivity,
+                            if (running) R.color.accent_red else R.color.accent_blue
+                        )
+                        binding.btnToggleRemoteControl.backgroundTintList =
+                            ColorStateList.valueOf(tintColor)
+                    }
+                }
+
+                launch {
+                    AgyRuntimeManager.isRemoteControlBusy.collect { busy ->
+                        binding.btnToggleRemoteControl.isEnabled = !busy
+                        binding.btnRefreshRemoteControl.isEnabled = !busy
                     }
                 }
 

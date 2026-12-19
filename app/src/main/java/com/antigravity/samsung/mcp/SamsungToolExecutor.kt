@@ -1006,6 +1006,7 @@ class SamsungToolExecutor(
             File(context.filesDir, "cacert.version"),
             File(context.filesDir, "plugins"),
             File(context.filesDir, "updates"),
+            File(context.filesDir, "sessions"),
             File(context.cacheDir, "captures")
         )
         return blocked.any { isSameOrDescendant(canonicalTarget, it) }

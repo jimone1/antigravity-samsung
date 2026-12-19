@@ -11,12 +11,15 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -26,8 +29,15 @@ import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 object AgyRuntimeManager {
+    private val SENSITIVE_URL_QUERY_REGEX = Regex("""(https?://[^\s"'<>?]+)\?[^\s"'<>]+""")
+    private val SENSITIVE_BEARER_REGEX = Regex("""(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+""")
+    private val SENSITIVE_KV_REGEX = Regex("""(?i)\b(token|code|secret|password|key|pairing[_-]?code)\s*[:=]\s*\S+""")
+
     private val exceptionHandler = CoroutineExceptionHandler { _, throwable ->
         DiagnosticLog.log(
             "Runtime",
@@ -36,12 +46,19 @@ object AgyRuntimeManager {
     }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + exceptionHandler)
 
+    /** Dedicated single-threaded FIFO dispatcher serializing all SessionStore disk I/O off the main thread. */
+    private val sessionIoDispatcher = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "agy-session-io").apply { isDaemon = true }
+    }.asCoroutineDispatcher()
+
     private lateinit var appContext: Context
     lateinit var prefs: AppPreferences
         private set
     lateinit var pluginStore: PluginStore
         private set
     lateinit var selfUpdater: SelfUpdater
+        private set
+    lateinit var sessionStore: SessionStore
         private set
 
     private var mcpServer: SamsungMcpServer? = null
@@ -72,7 +89,30 @@ object AgyRuntimeManager {
     private val _conversationId = MutableStateFlow<String?>(null)
     val conversationId: StateFlow<String?> = _conversationId.asStateFlow()
 
+    private val _activeProject = MutableStateFlow("")
+    val activeProject: StateFlow<String> = _activeProject.asStateFlow()
+
+    private val _isRemoteAgentMode = MutableStateFlow(false)
+    val isRemoteAgentMode: StateFlow<Boolean> = _isRemoteAgentMode.asStateFlow()
+
+    private val _remoteControlStatus = MutableStateFlow("未检测")
+    val remoteControlStatus: StateFlow<String> = _remoteControlStatus.asStateFlow()
+
+    private val _isRemoteControlRunning = MutableStateFlow(false)
+    val isRemoteControlRunning: StateFlow<Boolean> = _isRemoteControlRunning.asStateFlow()
+
+    private val _isRemoteControlBusy = MutableStateFlow(false)
+    val isRemoteControlBusy: StateFlow<Boolean> = _isRemoteControlBusy.asStateFlow()
+
+    private val _isSyncingSessions = MutableStateFlow(false)
+    val isSyncingSessions: StateFlow<Boolean> = _isSyncingSessions.asStateFlow()
+
+    private val remoteControlMutex = Mutex()
+    private val syncingSessionsFlag = AtomicBoolean(false)
     private val processLock = Any()
+
+    @Volatile
+    private var remoteControlProcess: Process? = null
 
     @Volatile
     private var activeProcess: Process? = null
@@ -99,6 +139,9 @@ object AgyRuntimeManager {
     private var needsRecycleAfterTurn: Boolean = false
 
     @Volatile
+    private var pendingNewProject: Boolean = false
+
+    @Volatile
     private var initialized = false
 
     fun init(context: Context) {
@@ -110,6 +153,9 @@ object AgyRuntimeManager {
             pluginStore = PluginStore(appContext)
             pluginStore.reload(safeMode = CrashGuard.isSafeMode.value)
             selfUpdater = SelfUpdater(appContext, prefs)
+            sessionStore = SessionStore(appContext)
+            _activeProject.value = prefs.activeProject
+            _isRemoteAgentMode.value = prefs.isRemoteAgentMode
             // Always start in REQUEST_REVIEW on cold start; Turbo Mode is memory-only for the current session.
             _executionMode.value = ExecutionMode.REQUEST_REVIEW
             ShizukuBridge.init(appContext)
@@ -117,12 +163,16 @@ object AgyRuntimeManager {
         }
 
         scope.launch {
+            withContext(sessionIoDispatcher) {
+                sessionStore.reload()
+            }
             selfUpdater.cleanupStalePendingApk()
             prepareFiles()
             ensureMcpStarted()
             syncAgyConfigs()
             probeVersion()
             refreshAuthStatus()
+            refreshConversationsFromCli()
         }
 
         scope.launch {
@@ -136,6 +186,440 @@ object AgyRuntimeManager {
     fun setExecutionMode(mode: ExecutionMode) {
         _executionMode.value = mode
         DiagnosticLog.log("Mode", "Execution mode -> $mode (session-only)")
+    }
+
+    fun switchTargetMode(remoteAgent: Boolean) {
+        if (_isRemoteAgentMode.value == remoteAgent) return
+        stopSession()
+        _conversationId.value = null
+        _messages.update { emptyList() }
+        prefs.isRemoteAgentMode = remoteAgent
+        _isRemoteAgentMode.value = remoteAgent
+        DiagnosticLog.log("Runtime", "Switched target mode -> ${if (remoteAgent) "Remote Agent" else "Local Samsung"}")
+    }
+
+    fun selectProject(projectName: String, createNew: Boolean = false) {
+        val trimmed = projectName.trim()
+        if (trimmed.isNotEmpty()) {
+            if (!SessionStore.isValidProjectName(trimmed)) return
+            scope.launch(sessionIoDispatcher) {
+                sessionStore.addProject(trimmed)
+            }
+        }
+        stopSession()
+        _conversationId.value = null
+        _messages.update { emptyList() }
+        prefs.activeProject = trimmed
+        _activeProject.value = trimmed
+        pendingNewProject = createNew && trimmed.isNotBlank()
+        DiagnosticLog.log(
+            "Runtime",
+            "Selected project '${trimmed.ifBlank { "(default)" }}' (createNew=$pendingNewProject)"
+        )
+    }
+
+    fun openConversation(record: SessionRecord) {
+        if (!SessionStore.isValidSessionId(record.id)) return
+        if (
+            _conversationId.value == record.id &&
+            _activeProject.value == record.project &&
+            _isRemoteAgentMode.value == record.isRemoteAgent &&
+            _messages.value.isNotEmpty()
+        ) {
+            return
+        }
+        stopSession()
+        _conversationId.value = record.id
+        _activeProject.value = record.project
+        prefs.activeProject = record.project
+        _isRemoteAgentMode.value = record.isRemoteAgent
+        prefs.isRemoteAgentMode = record.isRemoteAgent
+        pendingNewProject = false
+        _messages.update { emptyList() }
+
+        val targetId = record.id
+        val projectLabel = record.project.ifBlank { "默认项目" }
+        scope.launch(sessionIoDispatcher) {
+            val cached = sessionStore.loadTranscript(targetId)
+            if (_conversationId.value == targetId && _messages.value.isEmpty()) {
+                if (cached.isNotEmpty()) {
+                    _messages.value = cached
+                } else {
+                    _messages.value = listOf(
+                        ChatItem.SystemNotice(
+                            text = "已恢复历史会话 ${targetId.take(8)}（项目：$projectLabel），直接发送消息即可继续对话。"
+                        )
+                    )
+                }
+                DiagnosticLog.log("Session", "Opened conversation ${targetId.take(8)} (${cached.size} cached items)")
+            }
+        }
+    }
+
+    fun refreshConversationsFromCli() {
+        if (!initialized) return
+        if (!syncingSessionsFlag.compareAndSet(false, true)) return
+        _isSyncingSessions.value = true
+        scope.launch {
+            try {
+                val bin = agyBinaryFile()
+                if (!bin.exists()) return@launch
+                val cwd = writableWorkspaceDir()
+                val env = buildEnvironment()
+                val (jsonExit, jsonOut) = AgyCli.runAgy(
+                    binary = bin,
+                    args = listOf("conversations", "list", "--json"),
+                    cwd = cwd,
+                    env = env,
+                    timeoutSeconds = 15
+                )
+                val trimmedJson = jsonOut.trim()
+                var parsed = if (jsonExit == 0 && trimmedJson.isNotEmpty()) {
+                    ConversationListParser.parse(trimmedJson)
+                } else {
+                    emptyList()
+                }
+                val needsPlainFallback = jsonExit != 0 ||
+                    trimmedJson.isEmpty() ||
+                    (parsed.isEmpty() && trimmedJson != "[]")
+                if (needsPlainFallback) {
+                    val (txtExit, txtOut) = AgyCli.runAgy(
+                        binary = bin,
+                        args = listOf("conversations", "list"),
+                        cwd = cwd,
+                        env = env,
+                        timeoutSeconds = 15
+                    )
+                    if (txtExit == 0 && txtOut.isNotBlank()) {
+                        parsed = ConversationListParser.parse(txtOut)
+                    }
+                }
+                if (parsed.isNotEmpty()) {
+                    withContext(sessionIoDispatcher) {
+                        sessionStore.mergeCliConversations(parsed)
+                    }
+                    DiagnosticLog.log("Session", "Synced ${parsed.size} conversations from CLI")
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                DiagnosticLog.log("Session", "Conversation sync failed: ${t.message}")
+            } finally {
+                syncingSessionsFlag.set(false)
+                _isSyncingSessions.value = false
+            }
+        }
+    }
+
+    fun deleteConversation(id: String) {
+        if (_conversationId.value == id) {
+            _conversationId.value = null
+            _messages.update { emptyList() }
+            stopSession()
+        }
+        scope.launch(sessionIoDispatcher) {
+            sessionStore.deleteSession(id)
+            DiagnosticLog.log("Session", "Deleted conversation ${id.take(8)}")
+        }
+    }
+
+    fun refreshRemoteControlStatus() {
+        if (!initialized) return
+        scope.launch {
+            remoteControlMutex.withLock {
+                _isRemoteControlBusy.value = true
+                try {
+                    refreshRemoteControlStatusLocked()
+                } finally {
+                    _isRemoteControlBusy.value = false
+                }
+            }
+        }
+    }
+
+    private fun refreshRemoteControlStatusLocked() {
+        val liveProc = remoteControlProcess
+        if (liveProc != null && liveProc.isAlive) {
+            _isRemoteControlRunning.value = true
+            if (_remoteControlStatus.value.isBlank() || _remoteControlStatus.value == "未检测") {
+                _remoteControlStatus.value = "本机 Remote Control 正在前台服务保活运行中"
+            }
+            return
+        }
+        val bin = agyBinaryFile()
+        if (!bin.exists()) {
+            _isRemoteControlRunning.value = false
+            _remoteControlStatus.value = "未找到 libagy.so"
+            return
+        }
+        try {
+            val (exit, out) = AgyCli.runAgy(
+                binary = bin,
+                args = listOf("remote-control", "status"),
+                cwd = writableWorkspaceDir(),
+                env = buildEnvironment(),
+                timeoutSeconds = 15
+            )
+            if (exit == 124) {
+                _isRemoteControlRunning.value = false
+                _remoteControlStatus.value = "检测超时 (15s)"
+            } else {
+                val running = isRemoteControlOutputRunning(exit, out)
+                _isRemoteControlRunning.value = running
+                _remoteControlStatus.value = sanitizeRemoteStatusText(out).ifBlank {
+                    if (running) "Remote Control 运行中" else "未运行 (exit=$exit)"
+                }
+            }
+            DiagnosticLog.log(
+                "Remote",
+                "remote-control status exit=$exit running=${_isRemoteControlRunning.value} ${sanitizeRemoteLogText(out)}"
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            _isRemoteControlRunning.value = false
+            _remoteControlStatus.value = "检测失败: ${t.message}"
+        }
+    }
+
+    fun startRemoteControl() {
+        if (!initialized) return
+        scope.launch {
+            remoteControlMutex.withLock {
+                _isRemoteControlBusy.value = true
+                try {
+                    val existing = remoteControlProcess
+                    if (existing != null && existing.isAlive) {
+                        _isRemoteControlRunning.value = true
+                        _remoteControlStatus.value = "本机 Remote Control 已在运行中"
+                        return@withLock
+                    }
+                    val bin = agyBinaryFile()
+                    if (!bin.exists()) {
+                        _isRemoteControlRunning.value = false
+                        _remoteControlStatus.value = "未找到 libagy.so"
+                        return@withLock
+                    }
+                    _remoteControlStatus.value = "正在开启本机 Remote Control…"
+
+                    val pb = ProcessBuilder(bin.absolutePath, "remote-control", "start")
+                    pb.directory(writableWorkspaceDir())
+                    pb.environment().putAll(buildEnvironment())
+                    pb.redirectErrorStream(true)
+                    val started = pb.start()
+                    runCatching { started.outputStream.close() }
+
+                    val outLock = Any()
+                    val outSb = StringBuilder()
+                    val readerThread = Thread({
+                        runCatching {
+                            BufferedReader(InputStreamReader(started.inputStream, Charsets.UTF_8)).use { reader ->
+                                while (true) {
+                                    val line = reader.readLine() ?: break
+                                    synchronized(outLock) {
+                                        if (outSb.length < 4000) {
+                                            outSb.appendLine(line)
+                                        }
+                                    }
+                                    val safe = sanitizeRemoteLogText(line)
+                                    if (safe.isNotEmpty()) {
+                                        DiagnosticLog.log("Remote", safe)
+                                    }
+                                }
+                            }
+                        }
+                    }, "agy-remote-control-out").apply {
+                        isDaemon = true
+                        start()
+                    }
+
+                    val exitedEarly = try {
+                        started.waitFor(4L, TimeUnit.SECONDS)
+                    } catch (ie: InterruptedException) {
+                        runCatching { started.destroyForcibly() }
+                        Thread.currentThread().interrupt()
+                        throw ie
+                    }
+
+                    if (exitedEarly) {
+                        readerThread.join(1_000L)
+                        val exit = runCatching { started.exitValue() }.getOrDefault(-1)
+                        val out = synchronized(outLock) { outSb.toString() }.trim()
+                        DiagnosticLog.log("Remote", "remote-control start exited ($exit): ${sanitizeRemoteLogText(out)}")
+                        if (exit == 0) {
+                            _isRemoteControlRunning.value = true
+                            _remoteControlStatus.value = sanitizeRemoteStatusText(out)
+                                .ifBlank { "本机 Remote Control 已开启" }
+                            refreshRemoteControlStatusLocked()
+                        } else {
+                            _isRemoteControlRunning.value = false
+                            _remoteControlStatus.value = sanitizeRemoteStatusText(out)
+                                .ifBlank { "开启失败 (exit=$exit)" }
+                        }
+                    } else {
+                        // Still alive after 4s -> running as a foreground daemon (no systemd on Android).
+                        remoteControlProcess = started
+                        _isRemoteControlRunning.value = true
+                        val initialOut = synchronized(outLock) { outSb.toString() }.trim()
+                        _remoteControlStatus.value = sanitizeRemoteStatusText(initialOut)
+                            .ifBlank { "本机 Remote Control 正在前台服务保活运行中" }
+                        AntigravityForegroundService.startOrUpdate(
+                            appContext,
+                            "Antigravity Remote Control 运行中 • MCP :${_mcpPort.value}"
+                        )
+                        DiagnosticLog.log("Remote", "remote-control running as managed foreground daemon")
+
+                        // Monitor daemon exit in background without holding remoteControlMutex.
+                        scope.launch {
+                            val exit = runCatching { started.waitFor() }.getOrDefault(-1)
+                            readerThread.join(1_000L)
+                            if (remoteControlProcess === started) {
+                                remoteControlProcess = null
+                                _isRemoteControlRunning.value = false
+                                val tail = sanitizeRemoteStatusText(
+                                    synchronized(outLock) { outSb.toString() }.trim().takeLast(300)
+                                )
+                                _remoteControlStatus.value = if (exit == 0) {
+                                    "本机 Remote Control 已停止"
+                                } else {
+                                    "Remote Control 已退出 (exit=$exit)\n$tail".trim()
+                                }
+                                DiagnosticLog.log("Remote", "Managed remote-control daemon exited ($exit)")
+                                if (_sessionState.value !is SessionState.Thinking) {
+                                    AntigravityForegroundService.stop(appContext)
+                                }
+                            }
+                        }
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    _isRemoteControlRunning.value = false
+                    _remoteControlStatus.value = "开启失败: ${t.message}"
+                } finally {
+                    _isRemoteControlBusy.value = false
+                }
+            }
+        }
+    }
+
+    fun stopRemoteControl() {
+        if (!initialized) return
+        scope.launch {
+            remoteControlMutex.withLock {
+                _isRemoteControlBusy.value = true
+                try {
+                    _remoteControlStatus.value = "正在停止本机 Remote Control…"
+                    val managed = remoteControlProcess
+                    remoteControlProcess = null
+                    if (managed != null && managed.isAlive) {
+                        runCatching { managed.destroyForcibly() }
+                        DiagnosticLog.log("Remote", "Stopped managed remote-control daemon process")
+                    }
+
+                    val bin = agyBinaryFile()
+                    if (!bin.exists()) {
+                        _isRemoteControlRunning.value = false
+                        _remoteControlStatus.value = "未找到 libagy.so"
+                        return@withLock
+                    }
+                    val (exit, out) = AgyCli.runAgy(
+                        binary = bin,
+                        args = listOf("remote-control", "stop"),
+                        cwd = writableWorkspaceDir(),
+                        env = buildEnvironment(),
+                        timeoutSeconds = 15
+                    )
+                    DiagnosticLog.log("Remote", "remote-control stop exit=$exit ${sanitizeRemoteLogText(out)}")
+                    _isRemoteControlRunning.value = false
+                    _remoteControlStatus.value = when {
+                        exit == 124 -> "停止超时 (15s)"
+                        exit == 0 -> sanitizeRemoteStatusText(out).ifBlank { "本机 Remote Control 已停止" }
+                        managed != null -> "本机 Remote Control 已停止"
+                        else -> sanitizeRemoteStatusText(out).ifBlank { "停止失败 (exit=$exit)" }
+                    }
+                    if (_sessionState.value !is SessionState.Thinking) {
+                        AntigravityForegroundService.stop(appContext)
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    _remoteControlStatus.value = "停止失败: ${t.message}"
+                } finally {
+                    _isRemoteControlBusy.value = false
+                }
+            }
+        }
+    }
+
+    private fun stopOrUpdateForegroundServiceAfterTurn() {
+        if (!initialized) return
+        val rcProc = remoteControlProcess
+        if (rcProc != null && rcProc.isAlive) {
+            AntigravityForegroundService.updateNotification(
+                appContext,
+                "Antigravity Remote Control 运行中 • MCP :${_mcpPort.value}"
+            )
+        } else {
+            AntigravityForegroundService.stop(appContext)
+        }
+    }
+
+    private fun sanitizeRemoteLogText(raw: String): String {
+        var s = raw.trim()
+        if (s.isEmpty()) return ""
+        s = SENSITIVE_URL_QUERY_REGEX.replace(s) { "${it.groupValues[1]}?[redacted]" }
+        s = SENSITIVE_BEARER_REGEX.replace(s, "Bearer [redacted]")
+        s = SENSITIVE_KV_REGEX.replace(s) { "${it.groupValues[1]}=[redacted]" }
+        return s.take(200)
+    }
+
+    private fun sanitizeRemoteStatusText(raw: String): String {
+        var s = raw.trim()
+        if (s.isEmpty()) return ""
+        s = SENSITIVE_BEARER_REGEX.replace(s, "Bearer [redacted]")
+        return s.take(600)
+    }
+
+    private fun isRemoteControlOutputRunning(exitCode: Int, output: String): Boolean {
+        if (exitCode != 0) return false
+        val lower = output.lowercase(Locale.US)
+        val looksStopped = lower.contains("not running") ||
+            lower.contains("stopped") ||
+            lower.contains("inactive") ||
+            lower.contains("disabled") ||
+            lower.contains("offline")
+        if (looksStopped) return false
+        return lower.contains("running") ||
+            lower.contains("active") ||
+            lower.contains("connected") ||
+            lower.contains("enabled") ||
+            lower.contains("online")
+    }
+
+    private fun firstPromptInCurrentChat(items: List<ChatItem>): String =
+        items.firstOrNull { it is ChatItem.UserMessage }?.let { (it as ChatItem.UserMessage).text }.orEmpty()
+
+    private fun persistConversationAsync(
+        convId: String?,
+        items: List<ChatItem>,
+        project: String,
+        isRemoteAgent: Boolean
+    ) {
+        if (!initialized || convId.isNullOrBlank() || !SessionStore.isValidSessionId(convId)) return
+        scope.launch(sessionIoDispatcher) {
+            val titleHint = firstPromptInCurrentChat(items)
+            sessionStore.recordSession(
+                id = convId,
+                titleHint = titleHint,
+                project = project,
+                isRemoteAgent = isRemoteAgent,
+                messageCount = items.size
+            )
+            if (items.isNotEmpty()) {
+                sessionStore.saveTranscript(convId, items)
+            }
+        }
     }
 
     fun reloadPlugins(exitSafeMode: Boolean = false) {
@@ -654,7 +1138,7 @@ object AgyRuntimeManager {
                         "启动或发送给 libagy.so 失败：${t.message}\n\n最近日志：\n${DiagnosticLog.tailText(8)}"
                     )
                     _sessionState.value = SessionState.Error(t.message ?: "Process error")
-                    AntigravityForegroundService.stop(appContext)
+                    stopOrUpdateForegroundServiceAfterTurn()
                 }
             }
         }
@@ -697,10 +1181,21 @@ object AgyRuntimeManager {
         if (effort.isNotBlank()) {
             args += listOf("--effort", effort)
         }
-        val prevConvId = _conversationId.value?.takeIf { it.isNotBlank() }
+        val prevConvId = _conversationId.value?.trim()?.takeIf { SessionStore.isValidSessionId(it) }
         val usedConvId = prevConvId != null
         if (prevConvId != null) {
             args += listOf("--conversation", prevConvId)
+        }
+        if (_isRemoteAgentMode.value) {
+            args += "--remote-agent"
+        }
+        val project = _activeProject.value.trim()
+        if (project.isNotBlank() && SessionStore.isValidProjectName(project)) {
+            args += listOf("--project", project)
+        }
+        val shouldPassNewProject = pendingNewProject && project.isNotBlank()
+        if (shouldPassNewProject) {
+            args += "--new-project"
         }
 
         DiagnosticLog.log("Runtime", "Launching: ${args.joinToString(" ")}")
@@ -782,7 +1277,7 @@ object AgyRuntimeManager {
                 }
 
                 if (wasOwner) {
-                    AntigravityForegroundService.stop(appContext)
+                    stopOrUpdateForegroundServiceAfterTurn()
                     val failedId = pendingIdToFail
                     if (failedId != null) {
                         val killHint = if (exit == 9 || exit == 137) {
@@ -811,11 +1306,23 @@ object AgyRuntimeManager {
 
         when (event) {
             is StreamEvent.Init -> {
+                var recordedConvId: String? = null
                 synchronized(processLock) {
                     if (activeProcess !== started) return
-                    if (event.conversationId.isNotBlank()) {
-                        _conversationId.value = event.conversationId
+                    pendingNewProject = false
+                    val candidateId = event.conversationId.trim()
+                    if (SessionStore.isValidSessionId(candidateId)) {
+                        _conversationId.value = candidateId
+                        recordedConvId = candidateId
                     }
+                }
+                if (recordedConvId != null) {
+                    persistConversationAsync(
+                        convId = recordedConvId,
+                        items = _messages.value,
+                        project = _activeProject.value,
+                        isRemoteAgent = _isRemoteAgentMode.value
+                    )
                 }
                 DiagnosticLog.log(
                     "Stream",
@@ -875,16 +1382,17 @@ object AgyRuntimeManager {
             }
 
             is StreamEvent.Result -> {
-                val targetId = synchronized(processLock) {
+                val (targetId, convIdToSave) = synchronized(processLock) {
                     if (activeProcess !== started) return
                     turnReceivedResult = true
                     launchedWithConversationId = false
-                    if (event.conversationId.isNotBlank()) {
-                        _conversationId.value = event.conversationId
+                    val candidateId = event.conversationId.trim()
+                    if (SessionStore.isValidSessionId(candidateId)) {
+                        _conversationId.value = candidateId
                     }
                     val id = activeAssistantId
                     activeAssistantId = null
-                    id
+                    id to _conversationId.value
                 }
                 if (targetId != null) {
                     val footerParts = mutableListOf<String>()
@@ -911,6 +1419,14 @@ object AgyRuntimeManager {
                         } else item
                     }
                 }
+                if (!convIdToSave.isNullOrBlank()) {
+                    persistConversationAsync(
+                        convId = convIdToSave,
+                        items = _messages.value,
+                        project = _activeProject.value,
+                        isRemoteAgent = _isRemoteAgentMode.value
+                    )
+                }
                 var procToRecycle: Process? = null
                 var stdinToRecycle: BufferedWriter? = null
                 synchronized(processLock) {
@@ -927,7 +1443,7 @@ object AgyRuntimeManager {
                         }
                     }
                 }
-                AntigravityForegroundService.stop(appContext)
+                stopOrUpdateForegroundServiceAfterTurn()
                 if (procToRecycle != null || stdinToRecycle != null) {
                     DiagnosticLog.log("Plugins", "Recycled warm libagy.so after turn to load updated custom tools")
                     scope.launch {
@@ -973,10 +1489,20 @@ object AgyRuntimeManager {
                 } else item
             }
         }
-        _sessionState.value = SessionState.Idle
-        if (initialized) {
-            AntigravityForegroundService.stop(appContext)
+        val snapshotConvId = _conversationId.value
+        val snapshotItems = _messages.value
+        val snapshotProject = _activeProject.value
+        val snapshotRemote = _isRemoteAgentMode.value
+        if (initialized && !snapshotConvId.isNullOrBlank() && snapshotItems.isNotEmpty()) {
+            persistConversationAsync(
+                convId = snapshotConvId,
+                items = snapshotItems,
+                project = snapshotProject,
+                isRemoteAgent = snapshotRemote
+            )
         }
+        _sessionState.value = SessionState.Idle
+        stopOrUpdateForegroundServiceAfterTurn()
         if (procToKill != null || stdinToClose != null) {
             scope.launch {
                 runCatching { procToKill?.destroyForcibly() }
