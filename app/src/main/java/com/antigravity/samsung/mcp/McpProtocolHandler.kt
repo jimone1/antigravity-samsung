@@ -106,7 +106,7 @@ class McpProtocolHandler(
                     .put("protocolVersion", SUPPORTED_PROTOCOL_VERSION)
                     .put(
                         "capabilities",
-                        JSONObject().put("tools", JSONObject().put("listChanged", false))
+                        JSONObject().put("tools", JSONObject().put("listChanged", true))
                     )
                     .put(
                         "serverInfo",

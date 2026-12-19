@@ -138,10 +138,24 @@
                 android:id="@+id/pillMcp"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:layout_marginEnd="8dp"
                 android:background="@drawable/bg_pill_status"
                 android:paddingHorizontal="10dp"
                 android:paddingVertical="5dp"
                 android:text="MCP 启动中"
+                android:textColor="@color/accent_blue"
+                android:textSize="11sp" />
+
+            <TextView
+                android:id="@+id/pillMiniApps"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_pill_status"
+                android:clickable="true"
+                android:focusable="true"
+                android:paddingHorizontal="10dp"
+                android:paddingVertical="5dp"
+                android:text="🧩 面板 (0)"
                 android:textColor="@color/accent_blue"
                 android:textSize="11sp" />
         </LinearLayout>
@@ -151,6 +165,81 @@
         android:layout_width="match_parent"
         android:layout_height="1dp"
         android:background="@color/stroke_subtle" />
+
+    <!-- Safe Mode Recovery Banner -->
+    <LinearLayout
+        android:id="@+id/bannerSafeMode"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="#2A1419"
+        android:orientation="vertical"
+        android:paddingHorizontal="14dp"
+        android:paddingVertical="10dp"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/tvSafeModeMsg"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="检测到连续启动异常，已进入安全模式（自定义插件已暂停加载）"
+            android:textColor="@color/accent_red"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:orientation="horizontal">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnSafeResetPlugins"
+                style="@style/Widget.Material3.Button.OutlinedButton"
+                android:layout_width="0dp"
+                android:layout_height="34dp"
+                android:layout_marginEnd="6dp"
+                android:layout_weight="1"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:minWidth="0dp"
+                android:paddingHorizontal="8dp"
+                android:text="重置插件"
+                android:textColor="@color/accent_red"
+                android:textSize="11sp"
+                app:strokeColor="@color/accent_red" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnSafeRollback"
+                style="@style/Widget.Material3.Button.OutlinedButton"
+                android:layout_width="0dp"
+                android:layout_height="34dp"
+                android:layout_marginEnd="6dp"
+                android:layout_weight="1"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:minWidth="0dp"
+                android:paddingHorizontal="8dp"
+                android:text="回滚上一版"
+                android:textColor="@color/accent_amber"
+                android:textSize="11sp"
+                app:strokeColor="@color/accent_amber" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnSafeDismiss"
+                style="@style/Widget.Material3.Button.TonalButton"
+                android:layout_width="0dp"
+                android:layout_height="34dp"
+                android:layout_weight="1"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:minWidth="0dp"
+                android:paddingHorizontal="8dp"
+                android:text="恢复正常"
+                android:textColor="@color/text_primary"
+                android:textSize="11sp"
+                app:backgroundTint="@color/bg_surface_elevated" />
+        </LinearLayout>
+    </LinearLayout>
 
     <!-- Main Chat Area / Empty Welcome State -->
     <FrameLayout

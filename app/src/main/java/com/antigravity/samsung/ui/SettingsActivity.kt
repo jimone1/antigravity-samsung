@@ -34,6 +34,7 @@ import com.antigravity.samsung.runtime.AuthStatus
 import com.antigravity.samsung.runtime.DiagnosticLog
 import com.antigravity.samsung.runtime.ExecutionMode
 import com.antigravity.samsung.runtime.OAuthLoginState
+import com.antigravity.samsung.runtime.ReleaseInfo
 import com.antigravity.samsung.shizuku.ShizukuBridge
 import com.antigravity.samsung.shizuku.ShizukuState
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -44,6 +45,7 @@ class SettingsActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivitySettingsBinding
     private var currentOAuthUrl: String? = null
+    private var isCheckingRelease: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
@@ -108,6 +110,9 @@ class SettingsActivity : AppCompatActivity() {
                 R.id.rbRequestReview
             }
         )
+
+        binding.etGithubRepo.setText(prefs.githubRepo)
+        binding.etGithubPat.setText(prefs.githubPat)
         updatePermissionButtons()
     }
 
@@ -118,6 +123,13 @@ class SettingsActivity : AppCompatActivity() {
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         val ignoring = pm.isIgnoringBatteryOptimizations(packageName)
         binding.btnBatteryExempt.text = if (ignoring) "✓ 已取消电池限制" else "取消三星电池限制"
+    }
+
+    private fun updateSelfUpdateButtons() {
+        val enabled = !isCheckingRelease && !AgyRuntimeManager.selfUpdater.isBusy.value
+        binding.btnCheckUpdate.isEnabled = enabled
+        binding.btnInstallUpdate.isEnabled = enabled
+        binding.btnRollbackApk.isEnabled = enabled
     }
 
     private fun setupListeners() {
@@ -156,7 +168,9 @@ class SettingsActivity : AppCompatActivity() {
         binding.btnLogout.setOnClickListener {
             lifecycleScope.launch {
                 val msg = AgyRuntimeManager.logout()
-                Toast.makeText(this@SettingsActivity, msg, Toast.LENGTH_SHORT).show()
+                if (!isFinishing && !isDestroyed) {
+                    Toast.makeText(this@SettingsActivity, msg, Toast.LENGTH_SHORT).show()
+                }
             }
         }
 
@@ -182,6 +196,7 @@ class SettingsActivity : AppCompatActivity() {
             binding.tvShizukuTestOutput.text = "正在通过 Shizuku 执行 `id && uname -a`…"
             lifecycleScope.launch {
                 val res = ShizukuBridge.exec("id && uname -a && getprop ro.product.model", null, 15)
+                if (isFinishing || isDestroyed) return@launch
                 val summary = buildString {
                     appendLine("exit=${res.exitCode} uid=${res.uid} (${res.durationMs}ms)")
                     if (res.stdout.isNotBlank()) appendLine(res.stdout.trim())
@@ -254,10 +269,52 @@ class SettingsActivity : AppCompatActivity() {
             Toast.makeText(this, saveMsg, Toast.LENGTH_SHORT).show()
         }
 
+        // Card 4: Self-Upgrade & Dynamic Plugins
+        binding.btnResetPlugins.setOnClickListener {
+            MaterialAlertDialogBuilder(this)
+                .setTitle("清空全部自定义扩展？")
+                .setMessage("将删除所有自定义工具、快捷指令和本地 Mini-App 面板，且无法恢复。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("确认清空") { _, _ ->
+                    AgyRuntimeManager.resetAllPlugins()
+                    Toast.makeText(this, "已清空全部自定义扩展", Toast.LENGTH_SHORT).show()
+                }
+                .show()
+        }
+
+        binding.btnSaveSelfUpdateConfig.setOnClickListener {
+            val repo = binding.etGithubRepo.text?.toString().orEmpty().trim()
+            val pat = binding.etGithubPat.text?.toString().orEmpty().trim()
+            if (AgyRuntimeManager.saveSelfUpdateConfig(repo, pat)) {
+                Toast.makeText(this, "已保存 GitHub 仓库与 Token 配置", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(
+                    this,
+                    "仓库格式无效，请使用 owner/repo（例如 ${AppPreferences.DEFAULT_GITHUB_REPO}）",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+
+        binding.btnCheckUpdate.setOnClickListener {
+            checkLatestReleaseUi()
+        }
+
+        binding.btnInstallUpdate.setOnClickListener {
+            startInstallUpdateFlow()
+        }
+
+        binding.btnRollbackApk.setOnClickListener {
+            startRollbackFlow()
+        }
+
+        // Card 5: Diagnostics & Live Logs
         binding.btnProbeBinary.setOnClickListener {
             lifecycleScope.launch {
                 val out = AgyRuntimeManager.probeVersion()
-                Toast.makeText(this@SettingsActivity, "libagy.so: $out", Toast.LENGTH_LONG).show()
+                if (!isFinishing && !isDestroyed) {
+                    Toast.makeText(this@SettingsActivity, "libagy.so: $out", Toast.LENGTH_LONG).show()
+                }
             }
         }
 
@@ -278,6 +335,97 @@ class SettingsActivity : AppCompatActivity() {
         binding.btnClearLogs.setOnClickListener {
             DiagnosticLog.clear()
         }
+    }
+
+    private fun checkLatestReleaseUi() {
+        if (isCheckingRelease || AgyRuntimeManager.selfUpdater.isBusy.value) return
+        lifecycleScope.launch {
+            isCheckingRelease = true
+            updateSelfUpdateButtons()
+            try {
+                val res = AgyRuntimeManager.selfUpdater.checkLatestRelease()
+                if (isFinishing || isDestroyed) return@launch
+                res.onSuccess { info ->
+                    Toast.makeText(this@SettingsActivity, "检测到版本 ${info.tag}", Toast.LENGTH_SHORT).show()
+                }.onFailure { err ->
+                    Toast.makeText(
+                        this@SettingsActivity,
+                        "检查更新失败：${err.message}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            } finally {
+                isCheckingRelease = false
+                if (!isDestroyed) {
+                    updateSelfUpdateButtons()
+                }
+            }
+        }
+    }
+
+    private fun startInstallUpdateFlow() {
+        if (isCheckingRelease || AgyRuntimeManager.selfUpdater.isBusy.value) return
+        lifecycleScope.launch {
+            isCheckingRelease = true
+            updateSelfUpdateButtons()
+            val release: ReleaseInfo? = try {
+                AgyRuntimeManager.selfUpdater.latestRelease.value
+                    ?: AgyRuntimeManager.selfUpdater.checkLatestRelease().getOrNull()
+            } finally {
+                isCheckingRelease = false
+                if (!isDestroyed) {
+                    updateSelfUpdateButtons()
+                }
+            }
+
+            if (isFinishing || isDestroyed) return@launch
+
+            if (release == null) {
+                Toast.makeText(this@SettingsActivity, "未能获取最新版本信息，请先检查更新", Toast.LENGTH_LONG).show()
+                return@launch
+            }
+            if (release.apkDownloadUrl.isNullOrBlank()) {
+                Toast.makeText(this@SettingsActivity, "版本 ${release.tag} 未包含可下载的 APK 文件", Toast.LENGTH_LONG).show()
+                return@launch
+            }
+
+            val shaNote = release.expectedSha256
+                ?: "缺失（安装器将拒绝无 SHA-256 校验值的包）"
+            MaterialAlertDialogBuilder(this@SettingsActivity)
+                .setTitle("确认下载并升级到 ${release.tag}？")
+                .setMessage(
+                    "版本：${release.tag} (${release.title})\n" +
+                    "SHA-256：$shaNote\n\n" +
+                    "安装前会自动校验 SHA-256、包名与签名证书，并备份当前版本。"
+                )
+                .setNegativeButton("取消", null)
+                .setPositiveButton("下载并升级") { _, _ ->
+                    AgyRuntimeManager.launchSelfUpgrade(release)
+                    Toast.makeText(
+                        this@SettingsActivity,
+                        "已开始后台下载与校验，返回主界面不会中断",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+                .show()
+        }
+    }
+
+    private fun startRollbackFlow() {
+        if (isCheckingRelease || AgyRuntimeManager.selfUpdater.isBusy.value) return
+        if (!AgyRuntimeManager.selfUpdater.hasRollbackApk()) {
+            Toast.makeText(this, "当前没有可回滚的上一版本 APK 备份", Toast.LENGTH_LONG).show()
+            return
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle("回滚到上一版本？")
+            .setMessage("将校验本地备份 APK 的 SHA-256 与签名，并通过 Shizuku 或系统安装器尝试恢复上一版本。")
+            .setNegativeButton("取消", null)
+            .setPositiveButton("开始回滚") { _, _ ->
+                AgyRuntimeManager.launchRollback()
+                Toast.makeText(this, "已开始回滚校验与安装，请稍候…", Toast.LENGTH_SHORT).show()
+            }
+            .show()
     }
 
     private fun handleShizukuTap() {
@@ -428,6 +576,63 @@ class SettingsActivity : AppCompatActivity() {
                 launch {
                     ShizukuBridge.state.collect { sh ->
                         renderShizukuDetail(sh)
+                    }
+                }
+
+                launch {
+                    val store = AgyRuntimeManager.pluginStore
+                    combine(
+                        store.customTools,
+                        store.quickPrompts,
+                        store.miniApps
+                    ) { _, _, _ ->
+                        store.summaryText()
+                    }.collect { summary ->
+                        binding.tvPluginSummary.text = summary
+                    }
+                }
+
+                launch {
+                    AgyRuntimeManager.selfUpdater.isBusy.collect {
+                        updateSelfUpdateButtons()
+                    }
+                }
+
+                launch {
+                    AgyRuntimeManager.selfUpdater.manualInstallEvents.collect { apkFile ->
+                        ApkInstallHelper.launchManualInstall(this@SettingsActivity, apkFile)
+                    }
+                }
+
+                launch {
+                    combine(
+                        AgyRuntimeManager.selfUpdater.statusText,
+                        AgyRuntimeManager.selfUpdater.latestRelease
+                    ) { status, release ->
+                        status to release
+                    }.collect { (status, release) ->
+                        val text = buildString {
+                            if (status.isNotBlank()) appendLine(status)
+                            if (release != null) {
+                                appendLine("版本：${release.tag} (${release.title})")
+                                if (release.publishedAt.isNotBlank()) {
+                                    appendLine("发布时间：${release.publishedAt}")
+                                }
+                                appendLine("SHA-256：${release.expectedSha256 ?: "(未声明，无法安全升级)"}")
+                                appendLine("APK 链接：${if (release.apkDownloadUrl.isNullOrBlank()) "未找到 APK" else "就绪"}")
+                                val notes = release.body.trim().take(240)
+                                if (notes.isNotEmpty()) {
+                                    appendLine()
+                                    append(notes)
+                                }
+                            }
+                        }.trim()
+                        if (text.isEmpty()) {
+                            binding.tvUpdateStatus.visibility = View.GONE
+                        } else {
+                            binding.tvUpdateStatus.visibility = View.VISIBLE
+                            binding.tvUpdateStatus.text = text
+                        }
                     }
                 }
 

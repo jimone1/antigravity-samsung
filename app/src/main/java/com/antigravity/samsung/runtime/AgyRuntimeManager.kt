@@ -14,6 +14,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -37,6 +38,10 @@ object AgyRuntimeManager {
 
     private lateinit var appContext: Context
     lateinit var prefs: AppPreferences
+        private set
+    lateinit var pluginStore: PluginStore
+        private set
+    lateinit var selfUpdater: SelfUpdater
         private set
 
     private var mcpServer: SamsungMcpServer? = null
@@ -91,6 +96,9 @@ object AgyRuntimeManager {
     private var launchedWithConversationId: Boolean = false
 
     @Volatile
+    private var needsRecycleAfterTurn: Boolean = false
+
+    @Volatile
     private var initialized = false
 
     fun init(context: Context) {
@@ -99,6 +107,9 @@ object AgyRuntimeManager {
             if (initialized) return
             appContext = context.applicationContext
             prefs = AppPreferences(appContext)
+            pluginStore = PluginStore(appContext)
+            pluginStore.reload(safeMode = CrashGuard.isSafeMode.value)
+            selfUpdater = SelfUpdater(appContext, prefs)
             // Always start in REQUEST_REVIEW on cold start; Turbo Mode is memory-only for the current session.
             _executionMode.value = ExecutionMode.REQUEST_REVIEW
             ShizukuBridge.init(appContext)
@@ -106,17 +117,107 @@ object AgyRuntimeManager {
         }
 
         scope.launch {
+            selfUpdater.cleanupStalePendingApk()
             prepareFiles()
             ensureMcpStarted()
             syncAgyConfigs()
             probeVersion()
             refreshAuthStatus()
         }
+
+        scope.launch {
+            pluginStore.customTools.drop(1).collect {
+                ensureWorkspaceContextFile()
+                scheduleOrRecycleWarmProcessForToolUpdate()
+            }
+        }
     }
 
     fun setExecutionMode(mode: ExecutionMode) {
         _executionMode.value = mode
         DiagnosticLog.log("Mode", "Execution mode -> $mode (session-only)")
+    }
+
+    fun reloadPlugins(exitSafeMode: Boolean = false) {
+        scope.launch {
+            if (exitSafeMode) {
+                CrashGuard.exitSafeMode(appContext)
+            }
+            pluginStore.reload(safeMode = CrashGuard.isSafeMode.value)
+            ensureWorkspaceContextFile()
+            DiagnosticLog.log("Plugins", "Reloaded plugins (safeMode=${CrashGuard.isSafeMode.value})")
+        }
+    }
+
+    fun resetAllPlugins() {
+        scope.launch {
+            pluginStore.resetAll()
+            CrashGuard.exitSafeMode(appContext)
+            ensureWorkspaceContextFile()
+            DiagnosticLog.log("Plugins", "Reset all plugins and exited Safe Mode")
+        }
+    }
+
+    fun saveSelfUpdateConfig(repo: String, pat: String): Boolean {
+        val trimmedRepo = repo.trim()
+        if (!AppPreferences.isValidGithubRepo(trimmedRepo)) {
+            return false
+        }
+        val prevRepo = prefs.githubRepo
+        prefs.githubRepo = trimmedRepo
+        prefs.githubPat = pat.trim()
+        if (trimmedRepo != prevRepo) {
+            selfUpdater.clearCache()
+        }
+        DiagnosticLog.log("Update", "Saved self-update config (repo=$trimmedRepo, patSet=${pat.isNotBlank()})")
+        return true
+    }
+
+    fun launchSelfUpgrade(release: ReleaseInfo) {
+        scope.launch {
+            val result = selfUpdater.downloadVerifyAndInstall(release)
+            if (result is UpdateResult.Success && result.needsManualInstallIntent && result.apkFile != null) {
+                selfUpdater.notifyManualInstall(result.apkFile)
+            }
+        }
+    }
+
+    fun launchRollback() {
+        scope.launch {
+            val result = selfUpdater.rollbackToLastGood()
+            if (result is UpdateResult.Success && result.needsManualInstallIntent && result.apkFile != null) {
+                selfUpdater.notifyManualInstall(result.apkFile)
+            }
+        }
+    }
+
+    private fun scheduleOrRecycleWarmProcessForToolUpdate() {
+        val procToRecycle: Process?
+        val stdinToRecycle: BufferedWriter?
+        synchronized(processLock) {
+            if (activeProcess == null) {
+                needsRecycleAfterTurn = false
+                return
+            }
+            if (_sessionState.value is SessionState.Thinking) {
+                needsRecycleAfterTurn = true
+                DiagnosticLog.log("Plugins", "Custom tools updated mid-turn; queued warm process recycle after Result")
+                return
+            }
+            procToRecycle = activeProcess
+            stdinToRecycle = activeStdin
+            activeProcess = null
+            activeStdin = null
+            needsRecycleAfterTurn = false
+            if (_sessionState.value is SessionState.Ready) {
+                _sessionState.value = SessionState.Idle
+            }
+        }
+        DiagnosticLog.log("Plugins", "Recycled warm libagy.so immediately to load updated custom tools")
+        scope.launch {
+            runCatching { procToRecycle?.destroyForcibly() }
+            runCatching { stdinToRecycle?.close() }
+        }
     }
 
     fun agyBinaryFile(): File = File(appContext.applicationInfo.nativeLibraryDir, "libagy.so")
@@ -213,24 +314,34 @@ object AgyRuntimeManager {
         }
     }
 
+    private fun customToolsFingerprint(): String {
+        val tools = pluginStore.customTools.value
+        val summary = tools.joinToString("|") { spec ->
+            "${spec.name}:${spec.runner}:${spec.description.hashCode()}:${spec.args.size}"
+        }
+        val hash = summary.hashCode().toUInt().toString(16)
+        return "${tools.size}-$hash"
+    }
+
+    @Synchronized
     private fun ensureWorkspaceContextFile() {
         val ws = writableWorkspaceDir()
         val geminiMd = File(ws, "GEMINI.md")
-        val versionMarker = "<!-- antigravity-samsung-v${BuildConfig.VERSION_CODE} -->"
-        val needsWrite = !geminiMd.exists() || runCatching {
-            !geminiMd.readText(Charsets.UTF_8).contains(versionMarker)
-        }.getOrDefault(true)
+        val versionMarker = "<!-- antigravity-samsung-v${BuildConfig.VERSION_CODE}-plugins-${customToolsFingerprint()} -->"
+        val expectedContent = buildString {
+            append(getOrCreateToolExecutor().buildWorkspaceContextMarkdown())
+            append("\n\n")
+            append(versionMarker)
+            append('\n')
+        }
+        val existingContent = runCatching {
+            if (geminiMd.isFile) geminiMd.readText(Charsets.UTF_8) else null
+        }.getOrNull()
 
-        if (needsWrite) {
+        if (existingContent != expectedContent) {
             runCatching {
-                val content = buildString {
-                    append(getOrCreateToolExecutor().buildWorkspaceContextMarkdown())
-                    append("\n\n")
-                    append(versionMarker)
-                    append('\n')
-                }
-                atomicWriteText(geminiMd, content)
-                DiagnosticLog.log("Setup", "Synced GEMINI.md (v${BuildConfig.VERSION_CODE})")
+                atomicWriteText(geminiMd, expectedContent)
+                DiagnosticLog.log("Setup", "Synced GEMINI.md ($versionMarker)")
             }.onFailure {
                 DiagnosticLog.log("Setup", "Failed writing GEMINI.md: ${it.message}")
             }
@@ -244,6 +355,8 @@ object AgyRuntimeManager {
             context = appContext,
             workspaceProvider = { writableWorkspaceDir() },
             executionModeProvider = { _executionMode.value },
+            pluginStore = pluginStore,
+            selfUpdater = selfUpdater,
             onLog = { msg -> DiagnosticLog.log("MCP", msg) }
         )
         toolExecutor = created
@@ -558,6 +671,7 @@ object AgyRuntimeManager {
         }
 
         // Only run setup/sync when actually spawning a fresh libagy.so process.
+        needsRecycleAfterTurn = false
         prepareFiles()
         ensureMcpStarted()
         syncAgyConfigs()
@@ -797,12 +911,30 @@ object AgyRuntimeManager {
                         } else item
                     }
                 }
+                var procToRecycle: Process? = null
+                var stdinToRecycle: BufferedWriter? = null
                 synchronized(processLock) {
                     if (activeProcess === started) {
-                        _sessionState.value = SessionState.Ready
+                        if (needsRecycleAfterTurn) {
+                            needsRecycleAfterTurn = false
+                            procToRecycle = activeProcess
+                            stdinToRecycle = activeStdin
+                            activeProcess = null
+                            activeStdin = null
+                            _sessionState.value = SessionState.Idle
+                        } else {
+                            _sessionState.value = SessionState.Ready
+                        }
                     }
                 }
                 AntigravityForegroundService.stop(appContext)
+                if (procToRecycle != null || stdinToRecycle != null) {
+                    DiagnosticLog.log("Plugins", "Recycled warm libagy.so after turn to load updated custom tools")
+                    scope.launch {
+                        runCatching { procToRecycle?.destroyForcibly() }
+                        runCatching { stdinToRecycle?.close() }
+                    }
+                }
             }
 
             is StreamEvent.StepOther -> {
@@ -828,6 +960,7 @@ object AgyRuntimeManager {
             activeStdin = null
             activeAssistantId = null
             lastAgentStepIndex = -1
+            needsRecycleAfterTurn = false
         }
         if (pendingId != null) {
             updateMessage(pendingId) { item ->

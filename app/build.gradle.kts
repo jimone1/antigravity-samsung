@@ -1,3 +1,6 @@
+import java.io.File
+import org.gradle.api.GradleException
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -17,8 +20,8 @@ android {
         applicationId = "com.antigravity.samsung"
         minSdk = 28
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 3
+        versionName = "1.2.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -28,11 +31,35 @@ android {
         buildConfigField("String", "AGY_BUNDLED_VERSION", "\"$escapedAgyVersion\"")
     }
 
+    val releaseKeystorePath = System.getenv("RELEASE_KEYSTORE_PATH")?.trim().orEmpty()
+    val releaseKeystoreFile = releaseKeystorePath
+        .takeIf { it.isNotEmpty() }
+        ?.let { path ->
+            val candidate = File(path)
+            if (candidate.isAbsolute) candidate else rootProject.file(path)
+        }
+        ?.takeIf { it.isFile }
+
+    if (System.getenv("CI_REQUIRE_RELEASE_SIGNING") == "true" && releaseKeystoreFile == null) {
+        throw GradleException("CI_REQUIRE_RELEASE_SIGNING=true requires a valid RELEASE_KEYSTORE_PATH")
+    }
+
+    if (releaseKeystoreFile != null) {
+        signingConfigs {
+            create("release") {
+                storeFile = releaseKeystoreFile
+                storePassword = System.getenv("RELEASE_KEYSTORE_PASSWORD").orEmpty()
+                keyAlias = System.getenv("RELEASE_KEY_ALIAS").orEmpty()
+                keyPassword = System.getenv("RELEASE_KEY_PASSWORD").orEmpty()
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
             isShrinkResources = false
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
     }
 

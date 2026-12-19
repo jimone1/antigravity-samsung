@@ -46,6 +46,16 @@ VERSION="$(printf '%s' "$MANIFEST_JSON" | jq -r '.version')"
 TAR_URL="$(printf '%s' "$MANIFEST_JSON" | jq -r '.url')"
 MANIFEST_SHA512="$(printf '%s' "$MANIFEST_JSON" | jq -r '.sha512')"
 
+if ! printf '%s' "$VERSION" | grep -Eq '^[0-9A-Za-z._+-]+$'; then
+    echo "Invalid version returned by manifest: $VERSION" >&2
+    exit 1
+fi
+
+if ! printf '%s' "$TAR_URL" | grep -Eq '^https://(storage\.googleapis\.com|antigravity\.google)/'; then
+    echo "Refusing untrusted download URL: $TAR_URL" >&2
+    exit 1
+fi
+
 if [ -n "$PINNED_VERSION" ] && [ "$VERSION" != "$PINNED_VERSION" ]; then
     echo "Version mismatch! Pinned $PINNED_VERSION, manifest returned $VERSION" >&2
     exit 1

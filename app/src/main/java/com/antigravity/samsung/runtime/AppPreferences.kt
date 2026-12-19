@@ -27,6 +27,22 @@ class AppPreferences(private val context: Context) {
     var geminiApiKey: String by stringPref(KEY_GEMINI_API_KEY)
     var modelOverride: String by stringPref(KEY_MODEL)
     var reasoningEffort: String by stringPref(KEY_EFFORT)
+    var githubPat: String by stringPref(KEY_GITHUB_PAT)
+
+    var githubRepo: String
+        get() {
+            val saved = prefs.getString(KEY_GITHUB_REPO, null)?.trim().orEmpty()
+            return if (isValidGithubRepo(saved)) saved else DEFAULT_GITHUB_REPO
+        }
+        set(value) {
+            val trimmed = value.trim()
+            val toStore = when {
+                trimmed.isEmpty() -> DEFAULT_GITHUB_REPO
+                isValidGithubRepo(trimmed) -> trimmed
+                else -> DEFAULT_GITHUB_REPO
+            }
+            prefs.edit().putString(KEY_GITHUB_REPO, toStore).apply()
+        }
 
     var geminiBaseUrl: String
         get() = sanitizeHttpsUrl(prefs.getString(KEY_GEMINI_BASE_URL, "") ?: "")
@@ -79,12 +95,27 @@ class AppPreferences(private val context: Context) {
     }
 
     companion object {
+        const val DEFAULT_GITHUB_REPO = "jimone1/antigravity-samsung"
+
         private const val KEY_AUTH_MODE = "auth_mode"
         private const val KEY_GEMINI_API_KEY = "gemini_api_key"
         private const val KEY_GEMINI_BASE_URL = "gemini_base_url"
         private const val KEY_MODEL = "model_override"
         private const val KEY_EFFORT = "reasoning_effort"
         private const val KEY_WORKSPACE = "workspace_path"
+        private const val KEY_GITHUB_REPO = "github_repo"
+        private const val KEY_GITHUB_PAT = "github_pat"
+
+        private val GITHUB_REPO_REGEX = Regex("^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
+
+        fun isValidGithubRepo(raw: String): Boolean {
+            val trimmed = raw.trim()
+            if (!GITHUB_REPO_REGEX.matches(trimmed)) return false
+            val parts = trimmed.split('/')
+            return parts.size == 2 &&
+                parts[0] != "." && parts[0] != ".." &&
+                parts[1] != "." && parts[1] != ".."
+        }
 
         fun isValidBaseUrl(raw: String): Boolean {
             val trimmed = raw.trim()

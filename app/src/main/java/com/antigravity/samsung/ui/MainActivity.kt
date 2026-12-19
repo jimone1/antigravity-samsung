@@ -25,13 +25,16 @@ import com.antigravity.samsung.databinding.ActivityMainBinding
 import com.antigravity.samsung.runtime.AgyRuntimeManager
 import com.antigravity.samsung.runtime.ApprovalGate
 import com.antigravity.samsung.runtime.AuthStatus
+import com.antigravity.samsung.runtime.CrashGuard
 import com.antigravity.samsung.runtime.ExecutionMode
 import com.antigravity.samsung.runtime.PendingToolApproval
+import com.antigravity.samsung.runtime.QuickPromptSpec
 import com.antigravity.samsung.runtime.SessionState
 import com.antigravity.samsung.shizuku.ShizukuBridge
 import com.antigravity.samsung.shizuku.ShizukuState
 import com.google.android.material.chip.Chip
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 class MainActivity : AppCompatActivity() {
@@ -57,8 +60,9 @@ class MainActivity : AppCompatActivity() {
         if (savedInstanceState == null) {
             requestNotificationPermissionIfNeeded()
         }
+        scheduleHealthMark()
         setupChatList()
-        setupQuickPrompts()
+        renderQuickPrompts(AgyRuntimeManager.pluginStore.quickPrompts.value)
         setupActions()
         observeState()
     }
@@ -66,6 +70,13 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         ShizukuBridge.refreshState()
+    }
+
+    private fun scheduleHealthMark() {
+        lifecycleScope.launch {
+            delay(5_000L)
+            CrashGuard.markHealthy(applicationContext)
+        }
     }
 
     private fun applyEdgeToEdgeInsets() {
@@ -98,28 +109,36 @@ class MainActivity : AppCompatActivity() {
         binding.tvApprovalDetail.movementMethod = ScrollingMovementMethod()
     }
 
-    private fun setupQuickPrompts() {
-        val prompts = listOf(
-            "检查手机状态" to "调用 device_info 和 shizuku_status，汇报这台三星手机的 CPU、内存、电量和 Shizuku ADB 权限状态。",
-            "验证 uid=2000 权限" to "用 shizuku_shell 运行 `id && uname -a && getprop ro.product.model`，确认 Antigravity 已获得 ADB 高权限。",
-            "查看占用最高的进程" to "用 shizuku_shell 执行 `top -b -n 1 | head -n 25`，总结当前三星手机 CPU 和内存占用最高的进程。",
-            "抓取当前屏幕 UI" to "调用 screen_inspect (mode=ui_tree) 分析当前屏幕上的界面元素。",
-            "列出已安装第三方 App" to "调用 manage_apps (action=list, third_party_only=true) 统计我手机上安装了多少第三方应用并列出前 20 个。"
-        )
-
+    private fun renderQuickPrompts(customPrompts: List<QuickPromptSpec>) {
         binding.chipGroupQuickPrompts.removeAllViews()
-        for ((label, prompt) in prompts) {
-            val chip = Chip(this).apply {
-                text = label
-                isCheckable = false
-                setChipBackgroundColorResource(R.color.bg_surface_elevated)
-                setChipStrokeColorResource(R.color.stroke_subtle)
-                chipStrokeWidth = resources.displayMetrics.density
-                setTextColor(ContextCompat.getColor(context, R.color.text_primary))
-                setOnClickListener { sendPrompt(prompt) }
-            }
-            binding.chipGroupQuickPrompts.addView(chip)
+
+        for (spec in customPrompts) {
+            addQuickPromptChip(
+                label = "★ ${spec.label}",
+                prompt = spec.prompt,
+                isCustom = true
+            )
         }
+        for ((label, prompt) in DEFAULT_QUICK_PROMPTS) {
+            addQuickPromptChip(
+                label = label,
+                prompt = prompt,
+                isCustom = false
+            )
+        }
+    }
+
+    private fun addQuickPromptChip(label: String, prompt: String, isCustom: Boolean) {
+        val chip = Chip(this).apply {
+            text = label
+            isCheckable = false
+            setChipBackgroundColorResource(R.color.bg_surface_elevated)
+            setChipStrokeColorResource(if (isCustom) R.color.accent_mint else R.color.stroke_subtle)
+            chipStrokeWidth = resources.displayMetrics.density
+            setTextColor(ContextCompat.getColor(context, R.color.text_primary))
+            setOnClickListener { sendPrompt(prompt) }
+        }
+        binding.chipGroupQuickPrompts.addView(chip)
     }
 
     private fun setupActions() {
@@ -131,6 +150,14 @@ class MainActivity : AppCompatActivity() {
         binding.pillMode.setOnClickListener { toggleExecutionMode() }
         binding.pillShizuku.setOnClickListener { handleShizukuTap() }
         binding.btnQuickAuthorizeShizuku.setOnClickListener { handleShizukuTap() }
+        binding.pillMiniApps.setOnClickListener { openMiniAppsPicker() }
+
+        binding.btnSafeResetPlugins.setOnClickListener { confirmSafeResetPlugins() }
+        binding.btnSafeRollback.setOnClickListener { confirmSafeRollback() }
+        binding.btnSafeDismiss.setOnClickListener {
+            AgyRuntimeManager.reloadPlugins(exitSafeMode = true)
+            Toast.makeText(this, "已退出安全模式并重新加载扩展", Toast.LENGTH_SHORT).show()
+        }
 
         binding.btnNewChat.setOnClickListener {
             AgyRuntimeManager.newConversation()
@@ -144,6 +171,63 @@ class MainActivity : AppCompatActivity() {
                 submitComposer()
             }
         }
+    }
+
+    private fun confirmSafeResetPlugins() {
+        MaterialAlertDialogBuilder(this)
+            .setTitle("重置所有自定义扩展？")
+            .setMessage("将清空全部自定义工具、快捷指令和 Mini-App 面板，并退出安全模式。")
+            .setNegativeButton("取消", null)
+            .setPositiveButton("确认重置") { _, _ ->
+                AgyRuntimeManager.resetAllPlugins()
+                Toast.makeText(this, "已清空自定义扩展并恢复正常模式", Toast.LENGTH_SHORT).show()
+            }
+            .show()
+    }
+
+    private fun confirmSafeRollback() {
+        if (!AgyRuntimeManager.selfUpdater.hasRollbackApk()) {
+            Toast.makeText(this, "未找到上一版本的本地回滚备份 APK", Toast.LENGTH_LONG).show()
+            return
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle("回滚到上一版本？")
+            .setMessage("将校验本地备份 APK 的签名并通过 Shizuku 或系统安装器恢复上一版本。")
+            .setNegativeButton("取消", null)
+            .setPositiveButton("开始回滚") { _, _ ->
+                AgyRuntimeManager.launchRollback()
+                Toast.makeText(this, "已开始回滚校验与安装，请稍候…", Toast.LENGTH_SHORT).show()
+            }
+            .show()
+    }
+
+    private fun openMiniAppsPicker() {
+        val apps = AgyRuntimeManager.pluginStore.miniApps.value
+        if (apps.isEmpty()) {
+            MaterialAlertDialogBuilder(this)
+                .setTitle("尚无本地 Mini-App 面板")
+                .setMessage(
+                    "你可以直接在聊天中让 Antigravity 为你编写本地沙盒交互面板，例如：\n" +
+                    "「帮我做一个实时电量与性能监控小面板」\n\n" +
+                    "创建完成后会自动出现在此处，所有面板均运行在无外网沙盒中。"
+                )
+                .setNegativeButton("知道了", null)
+                .setPositiveButton("填入示例") { _, _ ->
+                    binding.etPrompt.setText("帮我做一个实时电量与性能监控小面板")
+                    binding.etPrompt.setSelection(binding.etPrompt.text?.length ?: 0)
+                }
+                .show()
+            return
+        }
+
+        val labels = apps.map { "${it.title} (${it.slug})" }.toTypedArray()
+        MaterialAlertDialogBuilder(this)
+            .setTitle("本地 Mini-App 面板 (${apps.size})")
+            .setItems(labels) { _, which ->
+                MiniAppActivity.launch(this, apps[which].slug)
+            }
+            .setNegativeButton("关闭", null)
+            .show()
     }
 
     private fun toggleExecutionMode() {
@@ -331,6 +415,42 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 launch {
+                    CrashGuard.isSafeMode.collect { safeMode ->
+                        binding.bannerSafeMode.visibility = if (safeMode) View.VISIBLE else View.GONE
+                    }
+                }
+
+                launch {
+                    AgyRuntimeManager.selfUpdater.isBusy.collect { busy ->
+                        binding.btnSafeRollback.isEnabled = !busy
+                    }
+                }
+
+                launch {
+                    AgyRuntimeManager.selfUpdater.manualInstallEvents.collect { apkFile ->
+                        ApkInstallHelper.launchManualInstall(this@MainActivity, apkFile)
+                    }
+                }
+
+                launch {
+                    AgyRuntimeManager.pluginStore.quickPrompts.collect { customPrompts ->
+                        renderQuickPrompts(customPrompts)
+                    }
+                }
+
+                launch {
+                    AgyRuntimeManager.pluginStore.miniApps.collect { apps ->
+                        binding.pillMiniApps.text = "🧩 面板 (${apps.size})"
+                    }
+                }
+
+                launch {
+                    AgyRuntimeManager.pluginStore.openMiniAppEvents.collect { slug ->
+                        MiniAppActivity.launch(this@MainActivity, slug)
+                    }
+                }
+
+                launch {
                     ShizukuBridge.state.collect { sh ->
                         binding.pillShizuku.text = sh.shortLabel()
                         val colorRes = when (sh) {
@@ -363,5 +483,15 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    companion object {
+        private val DEFAULT_QUICK_PROMPTS = listOf(
+            "检查手机状态" to "调用 device_info 和 shizuku_status，汇报这台三星手机的 CPU、内存、电量和 Shizuku ADB 权限状态。",
+            "验证 uid=2000 权限" to "用 shizuku_shell 运行 `id && uname -a && getprop ro.product.model`，确认 Antigravity 已获得 ADB 高权限。",
+            "查看占用最高的进程" to "用 shizuku_shell 执行 `top -b -n 1 | head -n 25`，总结当前三星手机 CPU 和内存占用最高的进程。",
+            "抓取当前屏幕 UI" to "调用 screen_inspect (mode=ui_tree) 分析当前屏幕上的界面元素。",
+            "列出已安装第三方 App" to "调用 manage_apps (action=list, third_party_only=true) 统计我手机上安装了多少第三方应用并列出前 20 个。"
+        )
     }
 }

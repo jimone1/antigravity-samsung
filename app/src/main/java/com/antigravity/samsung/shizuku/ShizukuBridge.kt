@@ -6,6 +6,7 @@ import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.os.DeadObjectException
 import android.os.IBinder
+import android.os.ParcelFileDescriptor
 import com.antigravity.samsung.BuildConfig
 import com.antigravity.samsung.runtime.ShellExecutionResult
 import kotlinx.coroutines.CancellationException
@@ -20,6 +21,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import rikka.shizuku.Shizuku
+import java.io.File
 
 sealed class ShizukuState {
     data object NotInstalled : ShizukuState()
@@ -293,16 +295,7 @@ object ShizukuBridge {
             ?: return@withContext ShellExecutionResult.failure(buildUnavailableReason())
 
         try {
-            val rawJson = svc.execJson(command, cwd ?: "", timeoutSeconds)
-            val obj = JSONObject(rawJson)
-            ShellExecutionResult(
-                exitCode = obj.optInt("exitCode", -1),
-                stdout = obj.optString("stdout", ""),
-                stderr = obj.optString("stderr", ""),
-                timedOut = obj.optBoolean("timedOut", false),
-                durationMs = obj.optLong("durationMs", 0L),
-                uid = obj.optInt("uid", -1)
-            )
+            parseShellJson(svc.execJson(command, cwd ?: "", timeoutSeconds))
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: DeadObjectException) {
@@ -312,6 +305,48 @@ object ShizukuBridge {
         } catch (t: Throwable) {
             ShellExecutionResult.failure("Shizuku IPC error: ${t.javaClass.simpleName}: ${t.message}")
         }
+    }
+
+    suspend fun installApk(
+        apkFile: File,
+        expectedSha256: String,
+        allowDowngrade: Boolean = false
+    ): ShellExecutionResult = withContext(Dispatchers.IO) {
+        if (!apkFile.exists() || !apkFile.isFile || apkFile.length() <= 0L) {
+            return@withContext ShellExecutionResult.failure("APK file not found or empty: ${apkFile.absolutePath}")
+        }
+        val cleanSha = expectedSha256.trim().lowercase(java.util.Locale.US)
+        if (cleanSha.length != 64 || !cleanSha.all { it in '0'..'9' || it in 'a'..'f' }) {
+            return@withContext ShellExecutionResult.failure("Invalid expectedSha256 for APK install")
+        }
+        val svc = ensureConnected()
+            ?: return@withContext ShellExecutionResult.failure(buildUnavailableReason())
+
+        try {
+            ParcelFileDescriptor.open(apkFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                parseShellJson(svc.installApkFromFd(pfd, apkFile.length(), cleanSha, allowDowngrade))
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: DeadObjectException) {
+            service = null
+            refreshState()
+            ShellExecutionResult.failure("Shizuku service died during APK install: ${e.message}")
+        } catch (t: Throwable) {
+            ShellExecutionResult.failure("Shizuku APK install IPC error: ${t.javaClass.simpleName}: ${t.message}")
+        }
+    }
+
+    private fun parseShellJson(rawJson: String): ShellExecutionResult {
+        val obj = JSONObject(rawJson)
+        return ShellExecutionResult(
+            exitCode = obj.optInt("exitCode", -1),
+            stdout = obj.optString("stdout", ""),
+            stderr = obj.optString("stderr", ""),
+            timedOut = obj.optBoolean("timedOut", false),
+            durationMs = obj.optLong("durationMs", 0L),
+            uid = obj.optInt("uid", -1)
+        )
     }
 
     private fun buildUnavailableReason(): String = when (val s = _state.value) {

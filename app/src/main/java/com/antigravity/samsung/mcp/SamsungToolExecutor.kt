@@ -8,10 +8,17 @@ import android.os.BatteryManager
 import android.os.Build
 import android.os.Environment
 import android.os.StatFs
+import com.antigravity.samsung.BuildConfig
 import com.antigravity.samsung.runtime.ApprovalGate
+import com.antigravity.samsung.runtime.CustomToolArg
+import com.antigravity.samsung.runtime.CustomToolSpec
 import com.antigravity.samsung.runtime.ExecutionMode
+import com.antigravity.samsung.runtime.PluginStore
+import com.antigravity.samsung.runtime.QuickPromptSpec
+import com.antigravity.samsung.runtime.SelfUpdater
 import com.antigravity.samsung.runtime.ShellExecutionResult
 import com.antigravity.samsung.runtime.ShellRunner
+import com.antigravity.samsung.runtime.UpdateResult
 import com.antigravity.samsung.shizuku.ShizukuBridge
 import com.antigravity.samsung.shizuku.ShizukuState
 import kotlinx.coroutines.Dispatchers
@@ -28,10 +35,12 @@ class SamsungToolExecutor(
     private val context: Context,
     private val workspaceProvider: () -> File,
     private val executionModeProvider: () -> ExecutionMode,
+    private val pluginStore: PluginStore,
+    private val selfUpdater: SelfUpdater,
     private val onLog: (String) -> Unit
 ) : McpToolExecutor {
 
-    override fun listTools(): List<McpToolSpec> = listOf(
+    private fun builtInTools(): List<McpToolSpec> = listOf(
         McpToolSpec(
             name = "shizuku_shell",
             description = "Run a high-privilege ADB shell command (uid=2000) directly on this Samsung phone via Shizuku. Use for pm, am, dumpsys, settings, cmd, input, screencap, uiautomator, logcat, ps, top, /proc inspection, etc.",
@@ -129,8 +138,90 @@ class SamsungToolExecutor(
                 ),
                 required = listOf("action")
             )
+        ),
+        McpToolSpec(
+            name = "manage_plugins",
+            description = "Hot-reload Layer 1 extensions inside the app: list/upsert/delete custom shell tools (exposed as custom_<name>), update quick prompt chips, or create/delete/open local sandboxed HTML Mini-App panels.",
+            inputSchema = schema(
+                props = mapOf(
+                    "action" to prop(
+                        "string",
+                        "One of: list, upsert_tool, delete_tool, set_quick_prompts, write_miniapp, delete_miniapp, open_miniapp",
+                        enumValues = listOf(
+                            "list",
+                            "upsert_tool",
+                            "delete_tool",
+                            "set_quick_prompts",
+                            "write_miniapp",
+                            "delete_miniapp",
+                            "open_miniapp"
+                        )
+                    ),
+                    "name" to prop("string", "Custom tool name without 'custom_' prefix (^[a-z][a-z0-9_]{1,40}$)"),
+                    "description" to prop("string", "Custom tool description (for upsert_tool)"),
+                    "runner" to prop("string", "Execution runner for upsert_tool: local or shizuku", enumValues = listOf("local", "shizuku")),
+                    "command_template" to prop("string", "Shell command template with unquoted {{argName}} placeholders (auto shell-quoted)"),
+                    "args" to arrayProp("Optional array of {name, description, required} argument definitions for upsert_tool"),
+                    "timeout_seconds" to prop("integer", "Timeout in seconds (1-180, default 30) for upsert_tool"),
+                    "prompts" to arrayProp("Array of {label, prompt} objects for set_quick_prompts (max 12)"),
+                    "slug" to prop("string", "Mini-App slug (^[a-z0-9][a-z0-9_-]{0,31}$)"),
+                    "title" to prop("string", "Mini-App display title (for write_miniapp)"),
+                    "html" to prop("string", "Self-contained HTML content (max 512KB, for write_miniapp)"),
+                    "open" to prop("boolean", "When action=write_miniapp, immediately open the panel in UI (default false)")
+                ),
+                required = listOf("action")
+            ),
+            eager = true
+        ),
+        McpToolSpec(
+            name = "self_upgrade_check",
+            description = "Check the configured GitHub repository for the latest Antigravity Samsung APK release, SHA-256 checksum, and rollback availability.",
+            inputSchema = schema(emptyMap(), emptyList())
+        ),
+        McpToolSpec(
+            name = "self_upgrade_install",
+            description = "Download, verify SHA-256 + APK signing certificate, back up rollback APK, and install the latest release (or roll back to the previous good APK) via Shizuku. ALWAYS requires explicit human approval.",
+            inputSchema = schema(
+                props = mapOf(
+                    "use_rollback" to prop("boolean", "If true, roll back to the backed-up previous good APK instead of installing the latest release (default false)")
+                ),
+                required = emptyList()
+            )
+        ),
+        McpToolSpec(
+            name = "self_improve_dispatch",
+            description = "Trigger the GitHub Actions self-upgrade.yml cloud build & release workflow on the configured repo (requires GitHub PAT in Settings). ALWAYS requires explicit human approval.",
+            inputSchema = schema(
+                props = mapOf(
+                    "ref" to prop("string", "Git branch or tag to build (default 'main')"),
+                    "release_tag" to prop("string", "Optional release tag e.g. v1.2.1")
+                ),
+                required = emptyList()
+            )
         )
     )
+
+    override fun listTools(): List<McpToolSpec> {
+        val builtIns = builtInTools()
+        val builtInNames = builtIns.map { it.name }.toSet()
+        val dynamicTools = pluginStore.customTools.value.mapNotNull { spec ->
+            val fullName = "$CUSTOM_TOOL_PREFIX${spec.name}"
+            if (fullName in builtInNames) return@mapNotNull null
+            val props = linkedMapOf<String, JSONObject>()
+            val required = mutableListOf<String>()
+            for (arg in spec.args) {
+                props[arg.name] = prop("string", arg.description)
+                if (arg.required) required.add(arg.name)
+            }
+            McpToolSpec(
+                name = fullName,
+                description = "[Custom ${spec.runner} tool] ${spec.description}",
+                inputSchema = schema(props, required),
+                eager = false
+            )
+        }
+        return builtIns + dynamicTools
+    }
 
     fun buildWorkspaceContextMarkdown(): String {
         val toolLines = listTools().joinToString("\n") { spec ->
@@ -148,14 +239,27 @@ class SamsungToolExecutor(
             appendLine("An embedded MCP server named `samsung-device` is connected locally with these tools:")
             appendLine(toolLines)
             appendLine()
+            appendLine("## Layer 1: Hot-Reloadable Plugins & Local Mini-Apps")
+            appendLine("- Use `manage_plugins` (`upsert_tool`) to register reusable shell tools (`custom_<name>`) with unquoted `{{arg}}` placeholders (arguments are automatically shell-quoted).")
+            appendLine("- Use `manage_plugins` (`set_quick_prompts`) to customize one-tap prompt chips in the app.")
+            appendLine("- Use `manage_plugins` (`write_miniapp` + `open_miniapp`) to build and display interactive self-contained HTML/CSS/JS dashboards inside the app's sandboxed local Mini-App WebView.")
+            appendLine()
+            appendLine("## Layer 2: Cloud CI/CD Self-Upgrade & Rollback")
+            appendLine("- Use `self_upgrade_check` to inspect the latest GitHub Release and SHA-256 checksum.")
+            appendLine("- Use `self_upgrade_install` to download, verify SHA-256 + signing certificate, back up rollback APK, and install via Shizuku (always requires user confirmation).")
+            appendLine("- Use `self_improve_dispatch` to trigger `.github/workflows/self-upgrade.yml` on GitHub Actions (always requires user confirmation).")
+            appendLine()
             appendLine(
-                "Prefer `samsung-device` MCP tools (especially `shizuku_shell` and `device_info`) " +
-                    "whenever the user asks to inspect or control their Samsung phone."
+                "Prefer `samsung-device` MCP tools (especially `shizuku_shell`, `device_info`, and `manage_plugins`) " +
+                    "whenever the user asks to inspect, automate, or extend this Samsung app."
             )
         }.trimEnd()
     }
 
     override suspend fun callTool(name: String, arguments: JSONObject): McpToolResult {
+        if (name.startsWith(CUSTOM_TOOL_PREFIX)) {
+            return handleCustomTool(name, arguments)
+        }
         return when (name) {
             "shizuku_shell" -> handleShizukuShell(arguments)
             "shizuku_status" -> handleShizukuStatus()
@@ -165,6 +269,10 @@ class SamsungToolExecutor(
             "screen_inspect" -> handleScreenInspect(arguments)
             "read_logcat" -> handleReadLogcat(arguments)
             "workspace_files" -> handleWorkspaceFiles(arguments)
+            "manage_plugins" -> handleManagePlugins(arguments)
+            "self_upgrade_check" -> handleSelfUpgradeCheck()
+            "self_upgrade_install" -> handleSelfUpgradeInstall(arguments)
+            "self_improve_dispatch" -> handleSelfImproveDispatch(arguments)
             else -> McpToolResult("Unknown tool: $name", isError = true)
         }
     }
@@ -172,20 +280,365 @@ class SamsungToolExecutor(
     private suspend fun requireApproval(
         toolName: String,
         summary: String,
-        detail: String
+        detail: String,
+        forceReview: Boolean = false
     ): McpToolResult? {
         val approved = ApprovalGate.requestApprovalIfNeeded(
             mode = executionModeProvider(),
             toolName = toolName,
             summary = summary,
-            detail = detail
+            detail = detail,
+            forceReview = forceReview
         )
         return if (approved) {
             null
         } else {
-            onLog("Denied by user in Request Review mode: $toolName ($summary)")
+            onLog("Denied by user: $toolName ($summary)")
             McpToolResult(DENIED_MESSAGE, isError = true)
         }
+    }
+
+    private suspend fun handleCustomTool(fullName: String, args: JSONObject): McpToolResult {
+        val rawName = fullName.removePrefix(CUSTOM_TOOL_PREFIX)
+        val spec = pluginStore.customTools.value.firstOrNull { it.name == rawName }
+            ?: return McpToolResult("Custom tool not found: $fullName", isError = true)
+
+        val renderedCmd = try {
+            PluginStore.renderCommandTemplate(
+                template = spec.commandTemplate,
+                argSpecs = spec.args,
+                args = args,
+                shellQuote = ::shellQuote
+            )
+        } catch (t: Throwable) {
+            return McpToolResult("Invalid arguments for $fullName: ${t.message}", isError = true)
+        }
+
+        requireApproval(
+            toolName = fullName,
+            summary = "Run custom ${spec.runner} tool '$rawName'",
+            detail = "runner: ${spec.runner}\ncommand: $renderedCmd\ntimeout: ${spec.timeoutSeconds}s"
+        )?.let { return it }
+
+        val cwd = workspaceProvider().absolutePath
+        onLog("$fullName (${spec.runner}): ${renderedCmd.take(120)}")
+        val res = if (spec.runner == "shizuku") {
+            ShizukuBridge.exec(renderedCmd, cwd, spec.timeoutSeconds)
+        } else {
+            withContext(Dispatchers.IO) {
+                ShellRunner.run(command = renderedCmd, cwd = cwd, timeoutSeconds = spec.timeoutSeconds)
+            }
+        }
+        return formatShellResult(res)
+    }
+
+    private suspend fun handleManagePlugins(args: JSONObject): McpToolResult {
+        val action = args.optCleanString("action").trim()
+        return try {
+            when (action) {
+                "list" -> {
+                    val toolsArr = JSONArray()
+                    for (t in pluginStore.customTools.value) {
+                        toolsArr.put(
+                            JSONObject()
+                                .put("name", t.name)
+                                .put("mcpName", "$CUSTOM_TOOL_PREFIX${t.name}")
+                                .put("runner", t.runner)
+                                .put("description", t.description)
+                                .put("timeoutSeconds", t.timeoutSeconds)
+                        )
+                    }
+                    val promptsArr = JSONArray()
+                    for (p in pluginStore.quickPrompts.value) {
+                        promptsArr.put(JSONObject().put("label", p.label).put("prompt", p.prompt))
+                    }
+                    val appsArr = JSONArray()
+                    for (m in pluginStore.miniApps.value) {
+                        appsArr.put(
+                            JSONObject()
+                                .put("slug", m.slug)
+                                .put("title", m.title)
+                                .put("updatedAtMs", m.updatedAtMs)
+                        )
+                    }
+                    val obj = JSONObject()
+                        .put("summary", pluginStore.summaryText())
+                        .put("customTools", toolsArr)
+                        .put("quickPrompts", promptsArr)
+                        .put("miniApps", appsArr)
+                    McpToolResult(obj.toString(2), isError = false)
+                }
+
+                "upsert_tool" -> {
+                    val rawSpec = CustomToolSpec(
+                        name = args.optCleanString("name").trim(),
+                        description = args.optCleanString("description").trim(),
+                        runner = args.optCleanString("runner", "local").trim().lowercase(Locale.US),
+                        commandTemplate = args.optCleanString("command_template").trim(),
+                        args = parseCustomToolArgs(args.optJSONArray("args")),
+                        timeoutSeconds = args.optInt("timeout_seconds", 30)
+                    )
+                    // Fully validate spec, quote rules, placeholders, dry-run rendering, and limits BEFORE prompting user.
+                    val normalized = PluginStore.validateAndNormalizeTool(rawSpec)
+                    val dryRunArgs = JSONObject()
+                    for (a in normalized.args) {
+                        dryRunArgs.put(a.name, "sample")
+                    }
+                    PluginStore.renderCommandTemplate(
+                        template = normalized.commandTemplate,
+                        argSpecs = normalized.args,
+                        args = dryRunArgs,
+                        shellQuote = ::shellQuote
+                    )
+                    val isNew = pluginStore.customTools.value.none { it.name == normalized.name }
+                    if (isNew && pluginStore.customTools.value.size >= PluginStore.MAX_CUSTOM_TOOLS) {
+                        return McpToolResult("Maximum of ${PluginStore.MAX_CUSTOM_TOOLS} custom tools reached", isError = true)
+                    }
+
+                    requireApproval(
+                        toolName = "manage_plugins",
+                        summary = "Register custom ${normalized.runner} tool '${normalized.name}'",
+                        detail = "name: $CUSTOM_TOOL_PREFIX${normalized.name}\nrunner: ${normalized.runner}\ntimeout: ${normalized.timeoutSeconds}s\ntemplate: ${normalized.commandTemplate}\nargs: ${normalized.args.joinToString { it.name }}",
+                        forceReview = true
+                    )?.let { return it }
+
+                    withContext(Dispatchers.IO) { pluginStore.upsertCustomTool(normalized) }
+                    McpToolResult(
+                        "Registered custom tool '$CUSTOM_TOOL_PREFIX${normalized.name}' (runner=${normalized.runner}). Total custom tools: ${pluginStore.customTools.value.size}",
+                        isError = false
+                    )
+                }
+
+                "delete_tool" -> {
+                    val name = args.optCleanString("name").trim().removePrefix(CUSTOM_TOOL_PREFIX)
+                    if (name.isEmpty()) return McpToolResult("Missing required argument: name", isError = true)
+                    requireApproval(
+                        toolName = "manage_plugins",
+                        summary = "Delete custom tool '$name'",
+                        detail = "name: $CUSTOM_TOOL_PREFIX$name",
+                        forceReview = true
+                    )?.let { return it }
+
+                    val removed = withContext(Dispatchers.IO) { pluginStore.deleteCustomTool(name) }
+                    if (removed) {
+                        McpToolResult("Deleted custom tool '$CUSTOM_TOOL_PREFIX$name'.", isError = false)
+                    } else {
+                        McpToolResult("Custom tool '$name' not found.", isError = true)
+                    }
+                }
+
+                "set_quick_prompts" -> {
+                    val arr = args.optJSONArray("prompts")
+                        ?: return McpToolResult("Missing required array argument: prompts", isError = true)
+                    val rawPrompts = buildList {
+                        for (i in 0 until arr.length()) {
+                            val obj = arr.optJSONObject(i) ?: continue
+                            add(
+                                QuickPromptSpec(
+                                    label = obj.optCleanString("label"),
+                                    prompt = obj.optCleanString("prompt")
+                                )
+                            )
+                        }
+                    }
+                    // Validate all prompts BEFORE approval prompt, and show FULL prompt bodies without truncation.
+                    val normalized = PluginStore.validateAndNormalizeQuickPrompts(rawPrompts)
+                    val fullDetail = if (normalized.isEmpty()) {
+                        "(empty list - clear all custom quick prompts)"
+                    } else {
+                        normalized.mapIndexed { idx, p ->
+                            "${idx + 1}. [${p.label}]\n${p.prompt}"
+                        }.joinToString("\n\n")
+                    }
+                    requireApproval(
+                        toolName = "manage_plugins",
+                        summary = "Update quick prompt chips (${normalized.size})",
+                        detail = fullDetail,
+                        forceReview = true
+                    )?.let { return it }
+
+                    withContext(Dispatchers.IO) { pluginStore.setQuickPrompts(normalized) }
+                    McpToolResult("Updated ${normalized.size} quick prompt(s).", isError = false)
+                }
+
+                "write_miniapp" -> {
+                    val slug = args.optCleanString("slug").trim()
+                    val title = args.optCleanString("title").trim()
+                    val html = args.optCleanString("html")
+                    val openAfter = args.optBoolean("open", false)
+                    // Validate slug, title, HTML size, and Mini-App count cap BEFORE approval prompt.
+                    val htmlBytes = PluginStore.validateMiniAppInput(slug, title, html)
+                    val isNew = pluginStore.miniApps.value.none { it.slug == slug }
+                    if (isNew && pluginStore.miniApps.value.size >= PluginStore.MAX_MINIAPPS) {
+                        return McpToolResult("Maximum of ${PluginStore.MAX_MINIAPPS} Mini-Apps reached", isError = true)
+                    }
+
+                    requireApproval(
+                        toolName = "manage_plugins",
+                        summary = "Write local Mini-App '$slug'",
+                        detail = "slug: $slug\ntitle: $title\nhtml_bytes: ${htmlBytes.size}\nopen_immediately: $openAfter",
+                        forceReview = true
+                    )?.let { return it }
+
+                    withContext(Dispatchers.IO) { pluginStore.writeMiniApp(slug, title, html) }
+                    if (openAfter) {
+                        pluginStore.requestOpenMiniApp(slug)
+                    }
+                    McpToolResult(
+                        "Saved Mini-App '$slug' ($title).${if (openAfter) " Requested UI to open panel." else ""}",
+                        isError = false
+                    )
+                }
+
+                "delete_miniapp" -> {
+                    val slug = args.optCleanString("slug").trim()
+                    if (slug.isEmpty()) return McpToolResult("Missing required argument: slug", isError = true)
+                    requireApproval(
+                        toolName = "manage_plugins",
+                        summary = "Delete local Mini-App '$slug'",
+                        detail = "slug: $slug",
+                        forceReview = true
+                    )?.let { return it }
+
+                    val removed = withContext(Dispatchers.IO) { pluginStore.deleteMiniApp(slug) }
+                    if (removed) {
+                        McpToolResult("Deleted Mini-App '$slug'.", isError = false)
+                    } else {
+                        McpToolResult("Mini-App '$slug' not found.", isError = true)
+                    }
+                }
+
+                "open_miniapp" -> {
+                    val slug = args.optCleanString("slug").trim()
+                    if (slug.isEmpty()) return McpToolResult("Missing required argument: slug", isError = true)
+                    val app = pluginStore.miniApps.value.firstOrNull { it.slug == slug }
+                        ?: return McpToolResult("Mini-App '$slug' does not exist.", isError = true)
+                    requireApproval(
+                        toolName = "manage_plugins",
+                        summary = "Open Mini-App panel '${app.title}'",
+                        detail = "slug: ${app.slug}\ntitle: ${app.title}",
+                        forceReview = true
+                    )?.let { return it }
+
+                    pluginStore.requestOpenMiniApp(slug)
+                    McpToolResult("Opened Mini-App panel '$slug' in app UI.", isError = false)
+                }
+
+                else -> McpToolResult("Unsupported manage_plugins action: $action", isError = true)
+            }
+        } catch (t: Throwable) {
+            McpToolResult("manage_plugins error: ${t.message}", isError = true)
+        }
+    }
+
+    private fun parseCustomToolArgs(arr: JSONArray?): List<CustomToolArg> {
+        if (arr == null) return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                add(
+                    CustomToolArg(
+                        name = obj.optCleanString("name"),
+                        description = obj.optCleanString("description"),
+                        required = obj.optBoolean("required", true)
+                    )
+                )
+            }
+        }
+    }
+
+    private suspend fun handleSelfUpgradeCheck(): McpToolResult {
+        val result = selfUpdater.checkLatestRelease()
+        return result.fold(
+            onSuccess = { info ->
+                val obj = JSONObject()
+                    .put("currentVersionName", BuildConfig.VERSION_NAME)
+                    .put("currentVersionCode", BuildConfig.VERSION_CODE)
+                    .put("latestTag", info.tag)
+                    .put("title", info.title)
+                    .put("releaseUrl", info.releaseUrl)
+                    .put("apkDownloadUrl", info.apkDownloadUrl ?: JSONObject.NULL)
+                    .put("expectedSha256", info.expectedSha256 ?: JSONObject.NULL)
+                    .put("remoteVersionCode", info.remoteVersionCode ?: JSONObject.NULL)
+                    .put("publishedAt", info.publishedAt)
+                    .put("hasRollbackApk", selfUpdater.hasRollbackApk())
+                McpToolResult(obj.toString(2), isError = false)
+            },
+            onFailure = { err ->
+                McpToolResult("self_upgrade_check failed: ${err.message}", isError = true)
+            }
+        )
+    }
+
+    private suspend fun handleSelfUpgradeInstall(args: JSONObject): McpToolResult {
+        val useRollback = args.optBoolean("use_rollback", false)
+        if (useRollback) {
+            if (!selfUpdater.hasRollbackApk()) {
+                return McpToolResult("No rollback APK backup is available.", isError = true)
+            }
+            requireApproval(
+                toolName = "self_upgrade_install",
+                summary = "Roll back Antigravity Samsung to previous good APK",
+                detail = "action: rollback_to_last_good\ncurrent: v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})\nNote: Explicit confirmation is always required for APK installs.",
+                forceReview = true
+            )?.let { return it }
+
+            return when (val res = selfUpdater.rollbackToLastGood()) {
+                is UpdateResult.Success -> {
+                    if (res.needsManualInstallIntent && res.apkFile != null) {
+                        selfUpdater.notifyManualInstall(res.apkFile)
+                    }
+                    McpToolResult(res.message, isError = false)
+                }
+                is UpdateResult.Failure -> McpToolResult(res.message, isError = true)
+            }
+        }
+
+        val release = selfUpdater.checkLatestRelease().getOrElse { err ->
+            return McpToolResult("Failed fetching latest release before install: ${err.message}", isError = true)
+        }
+        val url = release.apkDownloadUrl
+        if (url.isNullOrBlank()) {
+            return McpToolResult("Latest release ${release.tag} has no valid allowlisted APK download URL.", isError = true)
+        }
+        val expectedSha = release.expectedSha256
+        if (expectedSha.isNullOrBlank()) {
+            return McpToolResult("Release ${release.tag} is missing required SHA-256 checksum; refusing install.", isError = true)
+        }
+
+        requireApproval(
+            toolName = "self_upgrade_install",
+            summary = "Download, verify, and install APK ${release.tag}",
+            detail = "tag: ${release.tag}\ntitle: ${release.title}\nurl: $url\nsha256: $expectedSha\ncurrent: v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+            forceReview = true
+        )?.let { return it }
+
+        return when (val res = selfUpdater.downloadVerifyAndInstall(release)) {
+            is UpdateResult.Success -> {
+                if (res.needsManualInstallIntent && res.apkFile != null) {
+                    selfUpdater.notifyManualInstall(res.apkFile)
+                }
+                McpToolResult(res.message, isError = false)
+            }
+            is UpdateResult.Failure -> McpToolResult(res.message, isError = true)
+        }
+    }
+
+    private suspend fun handleSelfImproveDispatch(args: JSONObject): McpToolResult {
+        val ref = args.optCleanString("ref", "main").trim().ifEmpty { "main" }
+        val releaseTag = args.optCleanString("release_tag").trim()
+
+        requireApproval(
+            toolName = "self_improve_dispatch",
+            summary = "Trigger GitHub Actions cloud build & release",
+            detail = "workflow: self-upgrade.yml\nref: $ref\nrelease_tag: ${releaseTag.ifEmpty { "(auto)" }}",
+            forceReview = true
+        )?.let { return it }
+
+        return selfUpdater.triggerWorkflowDispatch(ref = ref, releaseTag = releaseTag).fold(
+            onSuccess = { msg -> McpToolResult(msg, isError = false) },
+            onFailure = { err -> McpToolResult("self_improve_dispatch failed: ${err.message}", isError = true) }
+        )
     }
 
     private suspend fun handleShizukuShell(args: JSONObject): McpToolResult {
@@ -410,6 +863,13 @@ class SamsungToolExecutor(
             "logcat -d -t $lines"
         }
         val cmd = if (grep.isNotEmpty()) "$base | grep -i -- ${shellQuote(grep)}" else base
+
+        requireApproval(
+            toolName = "read_logcat",
+            summary = "Read Android logcat ($lines lines)",
+            detail = "command: $cmd\nNote: System logs may contain sensitive or untrusted output from other apps."
+        )?.let { return it }
+
         return formatShellResult(ShizukuBridge.exec(cmd, null, 20))
     }
 
@@ -434,10 +894,10 @@ class SamsungToolExecutor(
             return McpToolResult("Invalid path: ${t.message}", isError = true)
         }
 
-        // Hard-block protected app configuration and credential storage even in Turbo mode.
+        // Hard-block protected app configuration, credentials, plugins, captures, and update APKs even in Turbo mode.
         if (isHardBlockedPath(target)) {
             onLog("Blocked workspace_files ($action) on protected path: ${target.absolutePath}")
-            return McpToolResult("Access denied: protected application config path.", isError = true)
+            return McpToolResult("Access denied: protected application path.", isError = true)
         }
 
         val inWorkspace = isSameOrDescendant(target, baseDir)
@@ -533,13 +993,20 @@ class SamsungToolExecutor(
     }
 
     private fun JSONObject.optCleanString(key: String, fallback: String = ""): String =
-        if (isNull(key)) fallback else optString(key, fallback)
+        if (!has(key) || isNull(key)) fallback else optString(key, fallback)
 
     private fun isHardBlockedPath(canonicalTarget: File): Boolean {
         val blocked = listOf(
             File(context.filesDir, "home/.gemini"),
+            File(context.filesDir, "home/.config"),
+            File(context.filesDir, "home/.local"),
+            File(context.filesDir, "home/.cache"),
             File(context.dataDir, "shared_prefs"),
-            File(context.filesDir, "cacert.pem")
+            File(context.filesDir, "cacert.pem"),
+            File(context.filesDir, "cacert.version"),
+            File(context.filesDir, "plugins"),
+            File(context.filesDir, "updates"),
+            File(context.cacheDir, "captures")
         )
         return blocked.any { isSameOrDescendant(canonicalTarget, it) }
     }
@@ -622,7 +1089,13 @@ class SamsungToolExecutor(
         return obj
     }
 
+    private fun arrayProp(description: String): JSONObject =
+        JSONObject()
+            .put("type", "array")
+            .put("description", description)
+
     companion object {
+        private const val CUSTOM_TOOL_PREFIX = "custom_"
         private const val DENIED_MESSAGE = "Denied by user in Request Review mode."
         private const val MAX_FILE_READ_BYTES = 128 * 1024
         private const val MAX_SHIZUKU_READ_BYTES = 80 * 1024

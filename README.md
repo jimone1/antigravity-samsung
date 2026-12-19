@@ -27,6 +27,20 @@
    - **Google Antigravity 账号 OAuth**：内置 `agy login --no-browser` 向导，一键打开浏览器登录并回填授权码，支持随时取消进行中的登录流程。
    - **Gemini API Key**：自动同步 `~/.gemini/antigravity-cli/settings.json` (`"modelProvider": "gemini"`) 并注入 `GEMINI_API_KEY`。
 
+## 双层自进化架构（Layer 1 热加载 + Layer 2 云端自迭代）
+
+### Layer 1：热加载动态插件与沙箱 Mini-App 面板
+- **无需重新编译 APK 即可即时扩展**：Antigravity 可在运行时动态注册自定义 MCP 工具、快捷指令与交互式 **Mini-App HTML/JS 面板**，立即生效并显示在主界面顶部 `🧩 面板 (N)` 状态胶囊中。
+- **沙箱 WebView 隔离**：Mini-App 运行在独立的 `MiniAppActivity` 沙箱 WebView 中（`file://` 隔离、无危险通用文件访问），支持一键刷新、删除，并可在 **权限 / 登录 → 4. 自迭代升级与热加载扩展** 中随时查看扩展数量或「清空全部自定义扩展」。
+
+### Layer 2：GitHub Actions 云端自编译 + Shizuku 一键升级与回滚
+- **云端 CI/CD 流水线（`.github/workflows/self-upgrade.yml`）**：向 `self-improve/**` 分支推送代码、打 `v*` 标签或通过 `workflow_dispatch`（严格校验 `release_tag` 格式）即可在 GitHub Actions 上自动拉取 `libagy.so`、运行单元测试、签名构建 `app-release.apk`、生成 `latest.json` 与 `SHA-256` 校验和并发布 GitHub Release。
+- **手机端校验与安装**：在 **权限 / 登录 → 4. 自迭代升级与热加载扩展** 中配置 GitHub 仓库（默认 `jimone1/antigravity-samsung`）与可选 Token 后，可一键 **检查更新**、校验 SHA-256 后 **下载并升级**（优先通过 Shizuku `pm install` 静默覆盖安装，无 Shizuku 时通过受限 `FileProvider` 仅暴露 `files/updates/` 目录拉起系统安装器）。
+- **一键回滚（Rollback）**：升级前自动备份当前 APK 到安全目录，若新版本异常，可在设置页或安全模式横幅点击 **回滚上一版** 恢复。
+
+### 安全模式（Safe Mode）
+- 应用启动时若检测到**连续启动异常 / 崩溃**，将自动进入**安全模式**：暂停加载全部用户自定义插件，并在主界面顶部展示红色恢复横幅，提供 **重置插件**、**回滚上一版** 与 **恢复正常** 三个紧急入口，防止坏插件或失败的自迭代导致应用无法打开。
+
 ## 在三星手机上的使用步骤
 
 1. 将编译生成的 APK（`app/build/outputs/apk/release/app-release.apk`）安装到三星手机（arm64-v8a）。
@@ -43,19 +57,21 @@
 - **从不休眠的应用（Never sleeping apps）**：除在应用内点击「取消三星电池限制」外，强烈建议前往三星 **设置 → 电池 → 后台使用限制 → 从不休眠的应用**，将 **Antigravity Samsung** 与 **Shizuku** 加入白名单，防止 One UI 后台冻结代理进程或触发 Android 12+ 幻影进程查杀（Phantom Process Killer）。
 - **无线调试保活提示**：通过无线调试启动的 Shizuku 在手机重启或切换 Wi-Fi 后会停止，重新打开 Shizuku 点一次启动即可恢复连接。
 
-## 更新内置 `agy` 版本 & 重新编译
+## 更新内置 `agy` 版本、配置正式签名 & 重新编译
 
 `scripts/fetch-agy-binary.sh` 会自动下载官方 `android_arm64` Bionic 二进制、校验 SHA-512，并同步写入 `app/agy-version.txt`（Gradle 构建时自动读取为 `BuildConfig.AGY_BUNDLED_VERSION`，也可用 `-PAGY_BUNDLED_VERSION=...` 覆盖）：
 
 ```bash
-chmod +x scripts/fetch-agy-binary.sh
+chmod +x scripts/fetch-agy-binary.sh scripts/generate-release-keystore.sh
 
-# 拉取最新版并同步 app/agy-version.txt
+# 1. 拉取最新版 agy 并同步 app/agy-version.txt（或使用 --version / --sha512 固定版本）
 ./scripts/fetch-agy-binary.sh
 
-# 或固定指定版本与 SHA-512（用于可复现构建）
-./scripts/fetch-agy-binary.sh --version 1.6.1 --sha512 <expected_sha512>
+# 2. （推荐，用于云端自升级持续覆盖安装）生成独立 PKCS12 正式签名证书并配置 GitHub Secrets
+./scripts/generate-release-keystore.sh
 
-# 运行单元测试并打包 APK（默认 release 使用 debug 密钥便于本机侧载，正式分发请替换为自有 keystore）
+# 3. 本地运行单元测试并打包 APK
+#    - 设置 RELEASE_KEYSTORE_PATH / RELEASE_KEYSTORE_PASSWORD / RELEASE_KEY_ALIAS / RELEASE_KEY_PASSWORD 时自动使用正式签名
+#    - 未设置时自动回退到 debug 密钥，便于本地快速侧载测试
 gradle testDebugUnitTest assembleRelease
 ```

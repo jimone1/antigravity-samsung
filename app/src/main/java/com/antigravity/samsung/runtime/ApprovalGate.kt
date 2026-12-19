@@ -43,9 +43,10 @@ object ApprovalGate {
         toolName: String,
         summary: String,
         detail: String,
-        timeoutMs: Long = 60_000L
+        timeoutMs: Long = 60_000L,
+        forceReview: Boolean = false
     ): Boolean {
-        if (mode == ExecutionMode.TURBO) return true
+        if (!forceReview && mode == ExecutionMode.TURBO) return true
         if (timeoutMs <= 0L) return false
 
         val myEpoch = cancelEpoch.get()

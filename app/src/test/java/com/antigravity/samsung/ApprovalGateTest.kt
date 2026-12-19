@@ -151,6 +151,49 @@ class ApprovalGateTest {
     }
 
     @Test
+    fun forceReviewRequiresApprovalEvenInTurboMode() = runBlocking {
+        // Allow path with forceReview = true under TURBO
+        val allowJob = async(Dispatchers.Default) {
+            ApprovalGate.requestApprovalIfNeeded(
+                mode = ExecutionMode.TURBO,
+                toolName = "self_upgrade_install",
+                summary = "Install APK upgrade",
+                detail = "v1.2.0",
+                timeoutMs = 5_000L,
+                forceReview = true
+            )
+        }
+
+        val allowPending = withTimeout(5_000L) {
+            ApprovalGate.pendingApproval.filterNotNull().first()
+        }
+        assertEquals("self_upgrade_install", allowPending.toolName)
+        ApprovalGate.respond(allowPending.id, true)
+        assertTrue(allowJob.await())
+        assertNull(ApprovalGate.pendingApproval.value)
+
+        // Deny path with forceReview = true under TURBO
+        val denyJob = async(Dispatchers.Default) {
+            ApprovalGate.requestApprovalIfNeeded(
+                mode = ExecutionMode.TURBO,
+                toolName = "self_improve_dispatch",
+                summary = "Dispatch CI workflow",
+                detail = "ref=main",
+                timeoutMs = 5_000L,
+                forceReview = true
+            )
+        }
+
+        val denyPending = withTimeout(5_000L) {
+            ApprovalGate.pendingApproval.filterNotNull().first()
+        }
+        assertEquals("self_improve_dispatch", denyPending.toolName)
+        ApprovalGate.respond(denyPending.id, false)
+        assertFalse(denyJob.await())
+        assertNull(ApprovalGate.pendingApproval.value)
+    }
+
+    @Test
     fun appPreferencesIsValidBaseUrlEnforcesHttps() {
         assertFalse(AppPreferences.isValidBaseUrl("http://evil.example"))
         assertFalse(AppPreferences.isValidBaseUrl("http://127.0.0.1:8080"))
@@ -161,5 +204,19 @@ class ApprovalGateTest {
         assertTrue(AppPreferences.isValidBaseUrl("   "))
         assertTrue(AppPreferences.isValidBaseUrl("https://api.example.com"))
         assertTrue(AppPreferences.isValidBaseUrl("https://api.example.com/v1"))
+    }
+
+    @Test
+    fun appPreferencesIsValidGithubRepoValidation() {
+        assertTrue(AppPreferences.isValidGithubRepo("jimone1/antigravity-samsung"))
+        assertTrue(AppPreferences.isValidGithubRepo("my-org_1/repo.name-2"))
+
+        assertFalse(AppPreferences.isValidGithubRepo("../evil"))
+        assertFalse(AppPreferences.isValidGithubRepo("a/b/c"))
+        assertFalse(AppPreferences.isValidGithubRepo(""))
+        assertFalse(AppPreferences.isValidGithubRepo("   "))
+        assertFalse(AppPreferences.isValidGithubRepo("http://github.com/a/b"))
+        assertFalse(AppPreferences.isValidGithubRepo("owner/.."))
+        assertFalse(AppPreferences.isValidGithubRepo("./repo"))
     }
 }
