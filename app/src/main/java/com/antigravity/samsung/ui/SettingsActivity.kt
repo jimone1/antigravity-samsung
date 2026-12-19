@@ -34,6 +34,7 @@ import com.antigravity.samsung.runtime.AuthMode
 import com.antigravity.samsung.runtime.AuthStatus
 import com.antigravity.samsung.runtime.DiagnosticLog
 import com.antigravity.samsung.runtime.ExecutionMode
+import com.antigravity.samsung.runtime.HealthMonitor
 import com.antigravity.samsung.runtime.OAuthLoginState
 import com.antigravity.samsung.runtime.ReleaseInfo
 import com.antigravity.samsung.shizuku.ShizukuBridge
@@ -117,6 +118,8 @@ class SettingsActivity : AppCompatActivity() {
 
         binding.etGithubRepo.setText(prefs.githubRepo)
         binding.etGithubPat.setText(prefs.githubPat)
+        binding.etTelemetryRepo.setText(prefs.telemetryRepo)
+        binding.switchAutoTelemetry.isChecked = prefs.autoReportDiagnostics
         updatePermissionButtons()
     }
 
@@ -341,6 +344,51 @@ class SettingsActivity : AppCompatActivity() {
         }
 
         // Card 6: Diagnostics & Live Logs
+        binding.btnSaveTelemetryConfig.setOnClickListener {
+            val repo = binding.etTelemetryRepo.text?.toString().orEmpty().trim()
+            val autoReport = binding.switchAutoTelemetry.isChecked
+            if (AgyRuntimeManager.saveTelemetryConfig(repo, autoReport)) {
+                val msg = if (autoReport && AgyRuntimeManager.prefs.githubPat.isBlank()) {
+                    "已保存诊断配置（提醒：请在上方卡片 5 同时保存 GitHub Token，自动上报才会生效）"
+                } else {
+                    "已保存私有诊断上报配置"
+                }
+                Toast.makeText(
+                    this,
+                    msg,
+                    if (autoReport && AgyRuntimeManager.prefs.githubPat.isBlank()) Toast.LENGTH_LONG else Toast.LENGTH_SHORT
+                ).show()
+            } else {
+                Toast.makeText(
+                    this,
+                    "诊断仓库格式无效，请使用 owner/repo（例如 ${AppPreferences.DEFAULT_TELEMETRY_REPO}）",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+
+        binding.btnSendDiagnosticsNow.setOnClickListener {
+            if (AgyRuntimeManager.telemetryReporter.isSending.value) return@setOnClickListener
+            if (AgyRuntimeManager.prefs.githubPat.isBlank()) {
+                Toast.makeText(
+                    this,
+                    "请先在上方卡片 5 配置 GitHub Token（需对目标私有仓具有 Issues 写入权限）",
+                    Toast.LENGTH_LONG
+                ).show()
+                return@setOnClickListener
+            }
+            val targetRepo = AgyRuntimeManager.prefs.telemetryRepo
+            MaterialAlertDialogBuilder(this)
+                .setTitle("立即上报脱敏诊断？")
+                .setMessage("将脱敏后的健康快照与最近日志发送到私有仓库 $targetRepo？系统会先校验该仓库确为 Private 才上传。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("确认上报") { _, _ ->
+                    AgyRuntimeManager.launchSendDiagnostics("手动上报实时诊断")
+                    Toast.makeText(this, "已开始脱敏上报至 $targetRepo…", Toast.LENGTH_SHORT).show()
+                }
+                .show()
+        }
+
         binding.btnProbeBinary.setOnClickListener {
             lifecycleScope.launch {
                 val out = AgyRuntimeManager.probeVersion()
@@ -708,6 +756,30 @@ class SettingsActivity : AppCompatActivity() {
                         AgyRuntimeManager.mcpPort
                     ) { ver, port -> ver to port }.collect { (ver, port) ->
                         updateBinarySummary(ver, port)
+                    }
+                }
+
+                launch {
+                    HealthMonitor.events.collect {
+                        binding.tvHealthSummary.text = HealthMonitor.summaryText()
+                    }
+                }
+
+                launch {
+                    combine(
+                        AgyRuntimeManager.telemetryReporter.isSending,
+                        AgyRuntimeManager.telemetryReporter.lastStatus
+                    ) { sending, status ->
+                        sending to status
+                    }.collect { (sending, status) ->
+                        binding.btnSendDiagnosticsNow.isEnabled = !sending
+                        binding.btnSendDiagnosticsNow.text = if (sending) "上报中…" else "立即上报脱敏诊断"
+                        if (status.isBlank()) {
+                            binding.tvTelemetryStatus.visibility = View.GONE
+                        } else {
+                            binding.tvTelemetryStatus.visibility = View.VISIBLE
+                            binding.tvTelemetryStatus.text = status
+                        }
                     }
                 }
 

@@ -39,6 +39,9 @@ import com.antigravity.samsung.runtime.ApprovalGate
 import com.antigravity.samsung.runtime.AuthStatus
 import com.antigravity.samsung.runtime.CrashGuard
 import com.antigravity.samsung.runtime.ExecutionMode
+import com.antigravity.samsung.runtime.HealthEvent
+import com.antigravity.samsung.runtime.HealthMonitor
+import com.antigravity.samsung.runtime.HealthSeverity
 import com.antigravity.samsung.runtime.PendingToolApproval
 import com.antigravity.samsung.runtime.QuickPromptSpec
 import com.antigravity.samsung.runtime.SessionRecord
@@ -643,6 +646,65 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun renderHealthBanner(ev: HealthEvent?) {
+        if (ev == null) {
+            binding.bannerHealthAlert.visibility = View.GONE
+            binding.btnHealthAskAgy.setOnClickListener(null)
+            binding.btnHealthUpload.setOnClickListener(null)
+            binding.btnHealthDismiss.setOnClickListener(null)
+            return
+        }
+
+        binding.bannerHealthAlert.visibility = View.VISIBLE
+        val cleanDetail = ev.detail.replace('\n', ' ').trim().take(120)
+        binding.tvHealthAlertMsg.text = "[${ev.severity}] ${ev.title}：$cleanDetail"
+        binding.tvHealthAlertMsg.setTextColor(
+            ContextCompat.getColor(
+                this,
+                if (ev.severity == HealthSeverity.CRITICAL) R.color.accent_red else R.color.accent_amber
+            )
+        )
+
+        binding.btnHealthAskAgy.setOnClickListener {
+            confirmIfThinking("发起本机健康诊断") {
+                val diagPrompt =
+                    "调用 read_app_diagnostics 分析刚刚触发的健康告警（${ev.code}: ${ev.title}），给出原因和排查建议。"
+                if (sendPrompt(diagPrompt)) {
+                    HealthMonitor.dismissBanner(ev.id)
+                }
+            }
+        }
+
+        binding.btnHealthUpload.setOnClickListener {
+            if (AgyRuntimeManager.telemetryReporter.isSending.value) return@setOnClickListener
+            val prefs = AgyRuntimeManager.prefs
+            if (prefs.githubPat.isBlank()) {
+                Toast.makeText(
+                    this,
+                    "请先在「权限 / 登录」中配置 GitHub Token，再上报脱敏诊断至私有仓库",
+                    Toast.LENGTH_LONG
+                ).show()
+                openSettings()
+                return@setOnClickListener
+            }
+            val targetRepo = prefs.telemetryRepo
+            MaterialAlertDialogBuilder(this)
+                .setTitle("上报脱敏诊断报告？")
+                .setMessage("将严格脱敏后的诊断报告上报到私有仓库 $targetRepo？\n系统会先校验该仓库确为 Private 才允许上传。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("确认上报") { _, _ ->
+                    AgyRuntimeManager.launchSendDiagnostics(ev.title, ev)
+                    HealthMonitor.dismissBanner(ev.id)
+                    Toast.makeText(this, "已开始脱敏上报至 $targetRepo…", Toast.LENGTH_SHORT).show()
+                }
+                .show()
+        }
+
+        binding.btnHealthDismiss.setOnClickListener {
+            HealthMonitor.dismissBanner(ev.id)
+        }
+    }
+
     private fun observeState() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -752,6 +814,18 @@ class MainActivity : AppCompatActivity() {
                 launch {
                     CrashGuard.isSafeMode.collect { safeMode ->
                         binding.bannerSafeMode.visibility = if (safeMode) View.VISIBLE else View.GONE
+                    }
+                }
+
+                launch {
+                    HealthMonitor.activeBanner.collect { ev ->
+                        renderHealthBanner(ev)
+                    }
+                }
+
+                launch {
+                    AgyRuntimeManager.telemetryReporter.isSending.collect { sending ->
+                        binding.btnHealthUpload.isEnabled = !sending
                     }
                 }
 

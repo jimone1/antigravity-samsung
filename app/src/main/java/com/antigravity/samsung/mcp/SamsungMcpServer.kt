@@ -68,7 +68,14 @@ class SamsungMcpServer(
         }
         val freshDispatcher = executor.asCoroutineDispatcher()
         val exceptionHandler = CoroutineExceptionHandler { _, throwable ->
-            onLog("MCP server coroutine error: ${throwable.javaClass.simpleName}: ${throwable.message}")
+            val msg = "${throwable.javaClass.simpleName}: ${throwable.message}"
+            onLog("MCP server coroutine error: $msg")
+            com.antigravity.samsung.runtime.HealthMonitor.report(
+                code = "MCP_SERVER_ERROR",
+                severity = com.antigravity.samsung.runtime.HealthSeverity.ERROR,
+                title = "MCP 本地服务协程异常",
+                detail = msg
+            )
         }
         val freshScope = CoroutineScope(SupervisorJob() + freshDispatcher + exceptionHandler)
         val connectionSemaphore = Semaphore(MAX_CONCURRENT_CONNECTIONS)
@@ -87,7 +94,14 @@ class SamsungMcpServer(
                         sock.accept()
                     } catch (t: Throwable) {
                         if (sock.isClosed) break
-                        onLog("MCP accept error: ${t.javaClass.simpleName}: ${t.message}")
+                        val msg = "${t.javaClass.simpleName}: ${t.message}"
+                        onLog("MCP accept error: $msg")
+                        com.antigravity.samsung.runtime.HealthMonitor.report(
+                            code = "MCP_SERVER_ERROR",
+                            severity = com.antigravity.samsung.runtime.HealthSeverity.ERROR,
+                            title = "MCP 本地监听循环异常终止",
+                            detail = msg
+                        )
                         break
                     }
                     if (!connectionSemaphore.tryAcquire(2, TimeUnit.SECONDS)) {
@@ -312,7 +326,16 @@ class SamsungMcpServer(
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
-            onLog("MCP client error: ${t.javaClass.simpleName}: ${t.message}")
+            val msg = "${t.javaClass.simpleName}: ${t.message}"
+            onLog("MCP client error: $msg")
+            if (t !is java.io.IOException) {
+                com.antigravity.samsung.runtime.HealthMonitor.report(
+                    code = "MCP_SERVER_ERROR",
+                    severity = com.antigravity.samsung.runtime.HealthSeverity.ERROR,
+                    title = "MCP 请求处理异常",
+                    detail = msg
+                )
+            }
         }
     }
 

@@ -13,11 +13,13 @@ import com.antigravity.samsung.runtime.ApprovalGate
 import com.antigravity.samsung.runtime.CustomToolArg
 import com.antigravity.samsung.runtime.CustomToolSpec
 import com.antigravity.samsung.runtime.ExecutionMode
+import com.antigravity.samsung.runtime.LogRedactor
 import com.antigravity.samsung.runtime.PluginStore
 import com.antigravity.samsung.runtime.QuickPromptSpec
 import com.antigravity.samsung.runtime.SelfUpdater
 import com.antigravity.samsung.runtime.ShellExecutionResult
 import com.antigravity.samsung.runtime.ShellRunner
+import com.antigravity.samsung.runtime.TelemetryReporter
 import com.antigravity.samsung.runtime.UpdateResult
 import com.antigravity.samsung.shizuku.ShizukuBridge
 import com.antigravity.samsung.shizuku.ShizukuState
@@ -37,6 +39,8 @@ class SamsungToolExecutor(
     private val executionModeProvider: () -> ExecutionMode,
     private val pluginStore: PluginStore,
     private val selfUpdater: SelfUpdater,
+    private val telemetryReporter: TelemetryReporter,
+    private val snapshotProvider: () -> String,
     private val onLog: (String) -> Unit
 ) : McpToolExecutor {
 
@@ -198,6 +202,21 @@ class SamsungToolExecutor(
                 ),
                 required = emptyList()
             )
+        ),
+        McpToolSpec(
+            name = "read_app_diagnostics",
+            description = "Read strictly redacted real-time health events, startup crash summaries, and recent internal diagnostic logs of this Antigravity Samsung app.",
+            inputSchema = schema(emptyMap(), emptyList())
+        ),
+        McpToolSpec(
+            name = "report_app_diagnostics",
+            description = "Upload a strictly redacted diagnostic report as a private GitHub Issue to the user's configured PRIVATE telemetry repository. ALWAYS requires explicit human approval.",
+            inputSchema = schema(
+                props = mapOf(
+                    "reason" to prop("string", "Short description of the issue or error being reported")
+                ),
+                required = emptyList()
+            )
         )
     )
 
@@ -249,6 +268,10 @@ class SamsungToolExecutor(
             appendLine("- Use `self_upgrade_install` to download, verify SHA-256 + signing certificate, back up rollback APK, and install via Shizuku (always requires user confirmation).")
             appendLine("- Use `self_improve_dispatch` to trigger `.github/workflows/self-upgrade.yml` on GitHub Actions (always requires user confirmation).")
             appendLine()
+            appendLine("## Real-Time Health & Private Diagnostics")
+            appendLine("- Use `read_app_diagnostics` to inspect strictly redacted health events, crash summaries, and recent internal logs.")
+            appendLine("- Use `report_app_diagnostics` to upload a strictly redacted diagnostic snapshot to the user's private telemetry repository (always requires user confirmation).")
+            appendLine()
             appendLine(
                 "Prefer `samsung-device` MCP tools (especially `shizuku_shell`, `device_info`, and `manage_plugins`) " +
                     "whenever the user asks to inspect, automate, or extend this Samsung app."
@@ -273,6 +296,8 @@ class SamsungToolExecutor(
             "self_upgrade_check" -> handleSelfUpgradeCheck()
             "self_upgrade_install" -> handleSelfUpgradeInstall(arguments)
             "self_improve_dispatch" -> handleSelfImproveDispatch(arguments)
+            "read_app_diagnostics" -> handleReadAppDiagnostics()
+            "report_app_diagnostics" -> handleReportAppDiagnostics(arguments)
             else -> McpToolResult("Unknown tool: $name", isError = true)
         }
     }
@@ -638,6 +663,36 @@ class SamsungToolExecutor(
         return selfUpdater.triggerWorkflowDispatch(ref = ref, releaseTag = releaseTag).fold(
             onSuccess = { msg -> McpToolResult(msg, isError = false) },
             onFailure = { err -> McpToolResult("self_improve_dispatch failed: ${err.message}", isError = true) }
+        )
+    }
+
+    private suspend fun handleReadAppDiagnostics(): McpToolResult {
+        requireApproval(
+            toolName = "read_app_diagnostics",
+            summary = "Read redacted app health & diagnostic logs",
+            detail = "Returns strictly redacted HealthMonitor events, crash summaries, and recent internal logs."
+        )?.let { return it }
+
+        val snapshot = LogRedactor.redact(snapshotProvider())
+        return McpToolResult(snapshot, isError = false)
+    }
+
+    private suspend fun handleReportAppDiagnostics(args: JSONObject): McpToolResult {
+        val reason = args.optCleanString("reason").trim().ifEmpty { "Manual diagnostic report from on-device agent" }
+        requireApproval(
+            toolName = "report_app_diagnostics",
+            summary = "Upload redacted diagnostic report to private GitHub repo",
+            detail = "reason: $reason\nNote: Report is strictly redacted and verified to target a PRIVATE GitHub repository only.",
+            forceReview = true
+        )?.let { return it }
+
+        return telemetryReporter.sendReport(reason = reason, isAuto = false).fold(
+            onSuccess = { issueUrl ->
+                McpToolResult("Uploaded private diagnostic issue: $issueUrl", isError = false)
+            },
+            onFailure = { err ->
+                McpToolResult("report_app_diagnostics failed: ${err.message}", isError = true)
+            }
         )
     }
 

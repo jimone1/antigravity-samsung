@@ -1,6 +1,7 @@
 package com.antigravity.samsung.runtime
 
 import android.content.Context
+import android.os.Build
 import com.antigravity.samsung.BuildConfig
 import com.antigravity.samsung.mcp.McpProtocolHandler
 import com.antigravity.samsung.mcp.SamsungMcpServer
@@ -59,6 +60,8 @@ object AgyRuntimeManager {
     lateinit var selfUpdater: SelfUpdater
         private set
     lateinit var sessionStore: SessionStore
+        private set
+    lateinit var telemetryReporter: TelemetryReporter
         private set
 
     private var mcpServer: SamsungMcpServer? = null
@@ -154,12 +157,38 @@ object AgyRuntimeManager {
             pluginStore.reload(safeMode = CrashGuard.isSafeMode.value)
             selfUpdater = SelfUpdater(appContext, prefs)
             sessionStore = SessionStore(appContext)
+            telemetryReporter = TelemetryReporter(
+                context = appContext,
+                prefs = prefs,
+                snapshotProvider = { buildDiagnosticSnapshot() }
+            )
+            val autoReportHandler: (HealthEvent) -> Unit = { event ->
+                if (prefs.autoReportDiagnostics && prefs.githubPat.isNotBlank()) {
+                    scope.launch {
+                        telemetryReporter.sendReport(
+                            reason = event.title,
+                            triggerEvent = event,
+                            isAuto = true
+                        )
+                    }
+                }
+            }
+            HealthMonitor.onHighSeverityEvent = autoReportHandler
             _activeProject.value = prefs.activeProject
             _isRemoteAgentMode.value = prefs.isRemoteAgentMode
             // Always start in REQUEST_REVIEW on cold start; Turbo Mode is memory-only for the current session.
             _executionMode.value = ExecutionMode.REQUEST_REVIEW
             ShizukuBridge.init(appContext)
             initialized = true
+        }
+
+        // Replay any startup high-severity event (e.g. CrashGuard UNCAUGHT_CRASH) recorded before init() ran.
+        HealthMonitor.activeBanner.value?.let { pendingEvent ->
+            if (pendingEvent.severity == HealthSeverity.ERROR ||
+                pendingEvent.severity == HealthSeverity.CRITICAL
+            ) {
+                HealthMonitor.onHighSeverityEvent?.invoke(pendingEvent)
+            }
         }
 
         scope.launch {
@@ -180,6 +209,37 @@ object AgyRuntimeManager {
                 ensureWorkspaceContextFile()
                 scheduleOrRecycleWarmProcessForToolUpdate()
             }
+        }
+    }
+
+    fun buildDiagnosticSnapshot(): String = HealthMonitor.buildRedactedSnapshot(
+        appVersion = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+        agyVersion = _agyVersion.value,
+        deviceSummary = "${Build.MANUFACTURER} ${Build.MODEL} / Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})",
+        shizukuStatus = ShizukuBridge.state.value.shortLabel(),
+        mcpPort = _mcpPort.value,
+        recentLogs = DiagnosticLog.lines.value.takeLast(80)
+    )
+
+    fun saveTelemetryConfig(repo: String, autoReport: Boolean): Boolean {
+        val trimmed = repo.trim()
+        if (!AppPreferences.isValidGithubRepo(trimmed)) {
+            return false
+        }
+        prefs.telemetryRepo = trimmed
+        prefs.autoReportDiagnostics = autoReport
+        DiagnosticLog.log("Telemetry", "Saved telemetry config (repo=$trimmed, auto=$autoReport)")
+        return true
+    }
+
+    fun launchSendDiagnostics(reason: String, triggerEvent: HealthEvent? = null) {
+        if (!initialized || telemetryReporter.isSending.value) return
+        scope.launch {
+            telemetryReporter.sendReport(
+                reason = reason,
+                triggerEvent = triggerEvent,
+                isAuto = false
+            )
         }
     }
 
@@ -266,32 +326,37 @@ object AgyRuntimeManager {
                 if (!bin.exists()) return@launch
                 val cwd = writableWorkspaceDir()
                 val env = buildEnvironment()
-                val (jsonExit, jsonOut) = AgyCli.runAgy(
+                val jsonRes = AgyCli.runAgy(
                     binary = bin,
                     args = listOf("conversations", "list", "--json"),
                     cwd = cwd,
                     env = env,
                     timeoutSeconds = 15
                 )
-                val trimmedJson = jsonOut.trim()
-                var parsed = if (jsonExit == 0 && trimmedJson.isNotEmpty()) {
+                val trimmedJson = jsonRes.stdout.trim()
+                var parsed = if (jsonRes.exitCode == 0 && trimmedJson.isNotEmpty()) {
                     ConversationListParser.parse(trimmedJson)
                 } else {
                     emptyList()
                 }
-                val needsPlainFallback = jsonExit != 0 ||
+                var txtExit = jsonRes.exitCode
+                var lastErr = LogRedactor.stripBenignNoise(jsonRes.stderr).trim()
+                val needsPlainFallback = jsonRes.exitCode != 0 ||
                     trimmedJson.isEmpty() ||
                     (parsed.isEmpty() && trimmedJson != "[]")
                 if (needsPlainFallback) {
-                    val (txtExit, txtOut) = AgyCli.runAgy(
+                    val txtRes = AgyCli.runAgy(
                         binary = bin,
                         args = listOf("conversations", "list"),
                         cwd = cwd,
                         env = env,
                         timeoutSeconds = 15
                     )
-                    if (txtExit == 0 && txtOut.isNotBlank()) {
-                        parsed = ConversationListParser.parse(txtOut)
+                    txtExit = txtRes.exitCode
+                    val txtErr = LogRedactor.stripBenignNoise(txtRes.stderr).trim()
+                    if (txtErr.isNotEmpty()) lastErr = txtErr
+                    if (txtRes.exitCode == 0 && txtRes.stdout.isNotBlank()) {
+                        parsed = ConversationListParser.parse(txtRes.stdout)
                     }
                 }
                 if (parsed.isNotEmpty()) {
@@ -299,6 +364,17 @@ object AgyRuntimeManager {
                         sessionStore.mergeCliConversations(parsed)
                     }
                     DiagnosticLog.log("Session", "Synced ${parsed.size} conversations from CLI")
+                } else if (
+                    jsonRes.exitCode != 0 &&
+                    txtExit != 0 &&
+                    _authStatus.value is AuthStatus.SignedIn
+                ) {
+                    HealthMonitor.report(
+                        code = "CONVERSATION_SYNC_FAIL",
+                        severity = HealthSeverity.WARN,
+                        title = "同步历史会话失败",
+                        detail = "jsonExit=${jsonRes.exitCode}, txtExit=$txtExit ${lastErr.take(300)}".trim()
+                    )
                 }
             } catch (ce: CancellationException) {
                 throw ce
@@ -353,26 +429,29 @@ object AgyRuntimeManager {
             return
         }
         try {
-            val (exit, out) = AgyCli.runAgy(
+            val res = AgyCli.runAgy(
                 binary = bin,
                 args = listOf("remote-control", "status"),
                 cwd = writableWorkspaceDir(),
                 env = buildEnvironment(),
                 timeoutSeconds = 15
             )
-            if (exit == 124) {
+            val cleanOut = LogRedactor.stripBenignNoise(res.stdout).trim()
+            val cleanErr = LogRedactor.stripBenignNoise(res.stderr).trim()
+            val displayRaw = if (res.exitCode == 0) cleanOut else cleanOut.ifBlank { cleanErr }
+            if (res.exitCode == 124) {
                 _isRemoteControlRunning.value = false
                 _remoteControlStatus.value = "检测超时 (15s)"
             } else {
-                val running = isRemoteControlOutputRunning(exit, out)
+                val running = isRemoteControlOutputRunning(res.exitCode, cleanOut)
                 _isRemoteControlRunning.value = running
-                _remoteControlStatus.value = sanitizeRemoteStatusText(out).ifBlank {
-                    if (running) "Remote Control 运行中" else "未运行 (exit=$exit)"
+                _remoteControlStatus.value = sanitizeRemoteStatusText(displayRaw).ifBlank {
+                    if (running) "Remote Control 运行中" else "未运行 (exit=${res.exitCode})"
                 }
             }
             DiagnosticLog.log(
                 "Remote",
-                "remote-control status exit=$exit running=${_isRemoteControlRunning.value} ${sanitizeRemoteLogText(out)}"
+                "remote-control status exit=${res.exitCode} running=${_isRemoteControlRunning.value} ${sanitizeRemoteLogText(displayRaw)}"
             )
         } catch (ce: CancellationException) {
             throw ce
@@ -405,20 +484,21 @@ object AgyRuntimeManager {
                     val pb = ProcessBuilder(bin.absolutePath, "remote-control", "start")
                     pb.directory(writableWorkspaceDir())
                     pb.environment().putAll(buildEnvironment())
-                    pb.redirectErrorStream(true)
                     val started = pb.start()
                     runCatching { started.outputStream.close() }
 
                     val outLock = Any()
-                    val outSb = StringBuilder()
-                    val readerThread = Thread({
+                    val stdoutSb = StringBuilder()
+                    val stderrSb = StringBuilder()
+                    val stdoutThread = Thread({
                         runCatching {
                             BufferedReader(InputStreamReader(started.inputStream, Charsets.UTF_8)).use { reader ->
                                 while (true) {
                                     val line = reader.readLine() ?: break
+                                    if (LogRedactor.isBenignAndroidInitLine(line)) continue
                                     synchronized(outLock) {
-                                        if (outSb.length < 4000) {
-                                            outSb.appendLine(line)
+                                        if (stdoutSb.length < 4000) {
+                                            stdoutSb.appendLine(line)
                                         }
                                     }
                                     val safe = sanitizeRemoteLogText(line)
@@ -428,7 +508,29 @@ object AgyRuntimeManager {
                                 }
                             }
                         }
-                    }, "agy-remote-control-out").apply {
+                    }, "agy-remote-control-stdout").apply {
+                        isDaemon = true
+                        start()
+                    }
+                    val stderrThread = Thread({
+                        runCatching {
+                            BufferedReader(InputStreamReader(started.errorStream, Charsets.UTF_8)).use { reader ->
+                                while (true) {
+                                    val line = reader.readLine() ?: break
+                                    if (LogRedactor.isBenignAndroidInitLine(line)) continue
+                                    synchronized(outLock) {
+                                        if (stderrSb.length < 2000) {
+                                            stderrSb.appendLine(line)
+                                        }
+                                    }
+                                    val safe = sanitizeRemoteLogText(line)
+                                    if (safe.isNotEmpty()) {
+                                        DiagnosticLog.log("Remote:err", safe)
+                                    }
+                                }
+                            }
+                        }
+                    }, "agy-remote-control-stderr").apply {
                         isDaemon = true
                         start()
                     }
@@ -442,25 +544,28 @@ object AgyRuntimeManager {
                     }
 
                     if (exitedEarly) {
-                        readerThread.join(1_000L)
+                        stdoutThread.join(1_000L)
+                        stderrThread.join(1_000L)
                         val exit = runCatching { started.exitValue() }.getOrDefault(-1)
-                        val out = synchronized(outLock) { outSb.toString() }.trim()
-                        DiagnosticLog.log("Remote", "remote-control start exited ($exit): ${sanitizeRemoteLogText(out)}")
+                        val out = synchronized(outLock) { stdoutSb.toString() }.trim()
+                        val err = synchronized(outLock) { stderrSb.toString() }.trim()
+                        val display = if (exit == 0) out else out.ifBlank { err }
+                        DiagnosticLog.log("Remote", "remote-control start exited ($exit): ${sanitizeRemoteLogText(display)}")
                         if (exit == 0) {
                             _isRemoteControlRunning.value = true
-                            _remoteControlStatus.value = sanitizeRemoteStatusText(out)
+                            _remoteControlStatus.value = sanitizeRemoteStatusText(display)
                                 .ifBlank { "本机 Remote Control 已开启" }
                             refreshRemoteControlStatusLocked()
                         } else {
                             _isRemoteControlRunning.value = false
-                            _remoteControlStatus.value = sanitizeRemoteStatusText(out)
+                            _remoteControlStatus.value = sanitizeRemoteStatusText(display)
                                 .ifBlank { "开启失败 (exit=$exit)" }
                         }
                     } else {
                         // Still alive after 4s -> running as a foreground daemon (no systemd on Android).
                         remoteControlProcess = started
                         _isRemoteControlRunning.value = true
-                        val initialOut = synchronized(outLock) { outSb.toString() }.trim()
+                        val initialOut = synchronized(outLock) { stdoutSb.toString() }.trim()
                         _remoteControlStatus.value = sanitizeRemoteStatusText(initialOut)
                             .ifBlank { "本机 Remote Control 正在前台服务保活运行中" }
                         AntigravityForegroundService.startOrUpdate(
@@ -472,12 +577,15 @@ object AgyRuntimeManager {
                         // Monitor daemon exit in background without holding remoteControlMutex.
                         scope.launch {
                             val exit = runCatching { started.waitFor() }.getOrDefault(-1)
-                            readerThread.join(1_000L)
+                            stdoutThread.join(1_000L)
+                            stderrThread.join(1_000L)
                             if (remoteControlProcess === started) {
                                 remoteControlProcess = null
                                 _isRemoteControlRunning.value = false
                                 val tail = sanitizeRemoteStatusText(
-                                    synchronized(outLock) { outSb.toString() }.trim().takeLast(300)
+                                    synchronized(outLock) {
+                                        stderrSb.toString().trim().ifBlank { stdoutSb.toString().trim() }
+                                    }.takeLast(300)
                                 )
                                 _remoteControlStatus.value = if (exit == 0) {
                                     "本机 Remote Control 已停止"
@@ -523,20 +631,23 @@ object AgyRuntimeManager {
                         _remoteControlStatus.value = "未找到 libagy.so"
                         return@withLock
                     }
-                    val (exit, out) = AgyCli.runAgy(
+                    val res = AgyCli.runAgy(
                         binary = bin,
                         args = listOf("remote-control", "stop"),
                         cwd = writableWorkspaceDir(),
                         env = buildEnvironment(),
                         timeoutSeconds = 15
                     )
-                    DiagnosticLog.log("Remote", "remote-control stop exit=$exit ${sanitizeRemoteLogText(out)}")
+                    val cleanOut = LogRedactor.stripBenignNoise(res.stdout).trim()
+                    val cleanErr = LogRedactor.stripBenignNoise(res.stderr).trim()
+                    val displayRaw = if (res.exitCode == 0) cleanOut else cleanOut.ifBlank { cleanErr }
+                    DiagnosticLog.log("Remote", "remote-control stop exit=${res.exitCode} ${sanitizeRemoteLogText(displayRaw)}")
                     _isRemoteControlRunning.value = false
                     _remoteControlStatus.value = when {
-                        exit == 124 -> "停止超时 (15s)"
-                        exit == 0 -> sanitizeRemoteStatusText(out).ifBlank { "本机 Remote Control 已停止" }
+                        res.exitCode == 124 -> "停止超时 (15s)"
+                        res.exitCode == 0 -> sanitizeRemoteStatusText(displayRaw).ifBlank { "本机 Remote Control 已停止" }
                         managed != null -> "本机 Remote Control 已停止"
-                        else -> sanitizeRemoteStatusText(out).ifBlank { "停止失败 (exit=$exit)" }
+                        else -> sanitizeRemoteStatusText(displayRaw).ifBlank { "停止失败 (exit=${res.exitCode})" }
                     }
                     if (_sessionState.value !is SessionState.Thinking) {
                         AntigravityForegroundService.stop(appContext)
@@ -841,6 +952,8 @@ object AgyRuntimeManager {
             executionModeProvider = { _executionMode.value },
             pluginStore = pluginStore,
             selfUpdater = selfUpdater,
+            telemetryReporter = telemetryReporter,
+            snapshotProvider = { buildDiagnosticSnapshot() },
             onLog = { msg -> DiagnosticLog.log("MCP", msg) }
         )
         toolExecutor = created
@@ -948,25 +1061,54 @@ object AgyRuntimeManager {
             val msg = "libagy.so missing at ${bin.absolutePath}"
             DiagnosticLog.log("Binary", msg)
             _agyVersion.value = "未找到二进制"
+            HealthMonitor.report(
+                code = "AGY_BINARY_FAIL",
+                severity = HealthSeverity.CRITICAL,
+                title = "libagy.so 启动异常",
+                detail = msg
+            )
             return@withContext msg
         }
         try {
-            val (exit, output) = AgyCli.runAgy(
+            val res = AgyCli.runAgy(
                 binary = bin,
                 args = listOf("--version"),
                 cwd = writableWorkspaceDir(),
                 env = buildEnvironment(),
                 timeoutSeconds = 10
             )
-            if (exit == 124) {
+            val cleanOut = LogRedactor.stripBenignNoise(res.stdout).trim()
+            val cleanErr = LogRedactor.stripBenignNoise(res.stderr).trim()
+            if (cleanErr.isNotEmpty()) {
+                DiagnosticLog.log("Binary:err", LogRedactor.redact(cleanErr).take(200))
+            }
+            if (res.exitCode == 124) {
                 DiagnosticLog.log("Binary", "libagy.so --version timed out")
                 _agyVersion.value = "检测超时"
+                HealthMonitor.report(
+                    code = "AGY_BINARY_FAIL",
+                    severity = HealthSeverity.CRITICAL,
+                    title = "libagy.so 启动异常",
+                    detail = "libagy.so --version 超时 (10s)"
+                )
                 return@withContext "timeout"
             }
-            val line = output.lineSequence().firstOrNull { it.isNotBlank() }
+            if (res.exitCode != 0) {
+                val errSummary = cleanErr.ifBlank { cleanOut }.ifBlank { "exit=${res.exitCode}" }
+                DiagnosticLog.log("Binary", "libagy.so --version failed (exit=${res.exitCode}): ${LogRedactor.redact(errSummary).take(200)}")
+                _agyVersion.value = "启动异常 (exit=${res.exitCode})"
+                HealthMonitor.report(
+                    code = "AGY_BINARY_FAIL",
+                    severity = HealthSeverity.CRITICAL,
+                    title = "libagy.so 启动异常",
+                    detail = "exit=${res.exitCode} $errSummary"
+                )
+                return@withContext "exit=${res.exitCode}"
+            }
+            val line = cleanOut.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }
                 ?: "v${BuildConfig.AGY_BUNDLED_VERSION}"
             _agyVersion.value = line
-            DiagnosticLog.log("Binary", "libagy.so --version -> $line (exit=$exit)")
+            DiagnosticLog.log("Binary", "libagy.so --version -> $line (exit=${res.exitCode})")
             line
         } catch (ce: CancellationException) {
             throw ce
@@ -974,6 +1116,12 @@ object AgyRuntimeManager {
             val msg = "exec failed: ${t.javaClass.simpleName}: ${t.message}"
             DiagnosticLog.log("Binary", msg)
             _agyVersion.value = "执行失败"
+            HealthMonitor.report(
+                code = "AGY_BINARY_FAIL",
+                severity = HealthSeverity.CRITICAL,
+                title = "libagy.so 启动异常",
+                detail = msg
+            )
             msg
         }
     }
@@ -997,20 +1145,24 @@ object AgyRuntimeManager {
             return@withContext st
         }
         try {
-            val (exit, out) = AgyCli.runAgy(
+            val res = AgyCli.runAgy(
                 binary = bin,
                 args = listOf("login", "--status"),
                 cwd = writableWorkspaceDir(),
                 env = buildEnvironment(),
                 timeoutSeconds = 15
             )
-            val firstLine = out.lineSequence().firstOrNull { it.isNotBlank() }
-            val st = when (exit) {
-                0 -> AuthStatus.SignedIn(firstLine ?: "Google 账号已登录")
+            val cleanOut = LogRedactor.stripBenignNoise(res.stdout).trim()
+            val cleanErr = LogRedactor.stripBenignNoise(res.stderr).trim()
+            val firstOutLine = cleanOut.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }
+            val firstErrLine = cleanErr.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }
+            val st = when (res.exitCode) {
+                0 -> AuthStatus.SignedIn(firstOutLine ?: "Google 账号已登录")
                 124 -> AuthStatus.SignedOut("检测登录状态超时")
-                else -> AuthStatus.SignedOut(firstLine ?: "未登录 Google 账号")
+                else -> AuthStatus.SignedOut(firstOutLine ?: firstErrLine ?: "未登录 Google 账号")
             }
-            DiagnosticLog.log("Auth", "login --status exit=$exit -> ${firstLine ?: "(empty)"}")
+            val logged = LogRedactor.redact(firstOutLine ?: firstErrLine ?: "(empty)").take(160)
+            DiagnosticLog.log("Auth", "login --status exit=${res.exitCode} -> $logged")
             _authStatus.value = st
             st
         } catch (ce: CancellationException) {
@@ -1052,20 +1204,26 @@ object AgyRuntimeManager {
         val bin = agyBinaryFile()
         if (!bin.exists()) return@withContext "libagy.so missing"
         val res = try {
-            val (exit, out) = AgyCli.runAgy(
+            val cliRes = AgyCli.runAgy(
                 binary = bin,
                 args = listOf("logout"),
                 cwd = writableWorkspaceDir(),
                 env = buildEnvironment(),
                 timeoutSeconds = 10
             )
-            if (exit == 124) "Logout timed out" else out.ifBlank { "Logged out" }
+            val cleanOut = LogRedactor.stripBenignNoise(cliRes.stdout).trim()
+            val cleanErr = LogRedactor.stripBenignNoise(cliRes.stderr).trim()
+            when {
+                cliRes.exitCode == 124 -> "Logout timed out"
+                cliRes.exitCode == 0 -> cleanOut.ifBlank { "Logged out" }
+                else -> cleanOut.ifBlank { cleanErr }.ifBlank { "Logout failed (exit=${cliRes.exitCode})" }
+            }
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
             "Logout error: ${t.message}"
         }
-        DiagnosticLog.log("Auth", "logout -> $res")
+        DiagnosticLog.log("Auth", "logout -> ${LogRedactor.redact(res).take(160)}")
         refreshAuthStatus()
         res
     }
@@ -1133,6 +1291,12 @@ object AgyRuntimeManager {
                 }
                 if (stillCurrent) {
                     DiagnosticLog.log("Chat", "Failed sending turn: ${t.message}")
+                    HealthMonitor.report(
+                        code = "AGY_SEND_FAIL",
+                        severity = HealthSeverity.ERROR,
+                        title = "发送消息给 Antigravity 失败",
+                        detail = "${t.javaClass.simpleName}: ${t.message}"
+                    )
                     finishAssistantWithError(
                         assistantId,
                         "启动或发送给 libagy.so 失败：${t.message}\n\n最近日志：\n${DiagnosticLog.tailText(8)}"
@@ -1229,7 +1393,8 @@ object AgyRuntimeManager {
                     BufferedReader(InputStreamReader(started.errorStream, Charsets.UTF_8)).use { err ->
                         while (true) {
                             val line = err.readLine() ?: break
-                            DiagnosticLog.log("agy:err", line.take(300))
+                            if (LogRedactor.isBenignAndroidInitLine(line)) continue
+                            DiagnosticLog.log("agy:err", LogRedactor.redact(line).take(300))
                             if (stderrTail.length < 4000) {
                                 stderrTail.appendLine(line)
                             }
@@ -1285,8 +1450,15 @@ object AgyRuntimeManager {
                         } else {
                             ""
                         }
-                        val errText = stderrTail.toString().trim()
+                        val cleanStderr = LogRedactor.stripBenignNoise(stderrTail.toString()).trim()
+                        val errText = cleanStderr
                             .ifBlank { "libagy.so 进程提前退出 (exit=$exit)" } + killHint
+                        HealthMonitor.report(
+                            code = "AGY_EARLY_EXIT",
+                            severity = HealthSeverity.ERROR,
+                            title = "Antigravity 进程异常退出",
+                            detail = "exit=$exit\n${cleanStderr.takeLast(600)}".trim()
+                        )
                         finishAssistantWithError(failedId, errText)
                         _sessionState.value = SessionState.Error("exit=$exit")
                     } else if (shouldSetIdle) {
@@ -1394,6 +1566,15 @@ object AgyRuntimeManager {
                     activeAssistantId = null
                     id to _conversationId.value
                 }
+                val isTurnError = !event.error.isNullOrBlank() || event.status != "SUCCESS"
+                if (isTurnError) {
+                    HealthMonitor.report(
+                        code = "AGY_TURN_ERROR",
+                        severity = HealthSeverity.ERROR,
+                        title = "Antigravity 执行返回错误",
+                        detail = "status=${event.status} ${event.error.orEmpty()}".trim()
+                    )
+                }
                 if (targetId != null) {
                     val footerParts = mutableListOf<String>()
                     event.durationSeconds?.let { footerParts += String.format(Locale.US, "%.1fs", it) }
@@ -1414,7 +1595,7 @@ object AgyRuntimeManager {
                                 text = finalText.ifBlank { "(空回复)" },
                                 isStreaming = false,
                                 metaFooter = footer,
-                                isError = !event.error.isNullOrBlank() || event.status != "SUCCESS"
+                                isError = isTurnError
                             )
                         } else item
                     }
@@ -1458,7 +1639,7 @@ object AgyRuntimeManager {
             }
 
             is StreamEvent.Unknown -> {
-                DiagnosticLog.log("agy:raw", event.rawLine.take(160))
+                DiagnosticLog.log("agy:raw", "Unknown stream line (${event.rawLine.length} chars)")
             }
         }
     }

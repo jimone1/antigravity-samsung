@@ -61,6 +61,27 @@ class AppPreferences(private val context: Context) {
             prefs.edit().putString(KEY_GITHUB_REPO, toStore).apply()
         }
 
+    var telemetryRepo: String
+        get() {
+            val saved = prefs.getString(KEY_TELEMETRY_REPO, null)?.trim().orEmpty()
+            return if (isValidGithubRepo(saved)) saved else DEFAULT_TELEMETRY_REPO
+        }
+        set(value) {
+            val trimmed = value.trim()
+            val toStore = when {
+                trimmed.isEmpty() -> DEFAULT_TELEMETRY_REPO
+                isValidGithubRepo(trimmed) -> trimmed
+                else -> DEFAULT_TELEMETRY_REPO
+            }
+            prefs.edit().putString(KEY_TELEMETRY_REPO, toStore).apply()
+        }
+
+    var autoReportDiagnostics: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_REPORT_DIAGNOSTICS, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_AUTO_REPORT_DIAGNOSTICS, value).apply()
+        }
+
     var geminiBaseUrl: String
         get() = sanitizeHttpsUrl(prefs.getString(KEY_GEMINI_BASE_URL, "") ?: "")
         set(value) {
@@ -113,6 +134,7 @@ class AppPreferences(private val context: Context) {
 
     companion object {
         const val DEFAULT_GITHUB_REPO = "jimone1/antigravity-samsung"
+        const val DEFAULT_TELEMETRY_REPO = "jimone1/antigravity-samsung-telemetry"
         const val REMOTE_HUB_URL = "https://antigravity.google"
 
         private const val KEY_AUTH_MODE = "auth_mode"
@@ -122,6 +144,8 @@ class AppPreferences(private val context: Context) {
         private const val KEY_EFFORT = "reasoning_effort"
         private const val KEY_WORKSPACE = "workspace_path"
         private const val KEY_GITHUB_REPO = "github_repo"
+        private const val KEY_TELEMETRY_REPO = "telemetry_repo"
+        private const val KEY_AUTO_REPORT_DIAGNOSTICS = "auto_report_diagnostics"
         private const val KEY_GITHUB_PAT = "github_pat"
         private const val KEY_ACTIVE_PROJECT = "active_project"
         private const val KEY_REMOTE_AGENT_MODE = "is_remote_agent_mode"

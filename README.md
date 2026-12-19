@@ -27,6 +27,13 @@
    - **Google Antigravity 账号 OAuth**：内置 `agy login --no-browser` 向导，一键打开浏览器登录并回填授权码，支持随时取消进行中的登录流程。
    - **Gemini API Key**：自动同步 `~/.gemini/antigravity-cli/settings.json` (`"modelProvider": "gemini"`) 并注入 `GEMINI_API_KEY`。
 
+## v1.4.0：实时健康监控、本机诊断工具与私有 GitHub 遥测上报
+
+- **`AgyCli` `stdout` / `stderr` 分离修复**：严格拆分 CLI 子进程标准输出与标准错误流，避免警告或进度日志混入 JSON 解析结果，保障会话列表、认证检测与 `remote-control` 状态查询稳定可靠。
+- **实时 `HealthMonitor` 与主界面健康告警横幅**：持续监测本机运行时崩溃、认证失效、MCP / Shizuku 异常与关键错误；发现问题时在主界面顶部自动弹出紧凑的告警横幅，支持一键 **让本机诊断**、**上报私有仓** 或 **忽略**。
+- **内置诊断 MCP 工具**：新增 `read_app_diagnostics` 与 `report_app_diagnostics`，让手机上的 Antigravity 直接读取脱敏后的实时运行健康快照与诊断日志，并在用户授权下生成结构化故障报告。
+- **私有 GitHub 诊断遥测仓（Private-Only）**：默认指向私有仓库 `jimone1/antigravity-samsung-telemetry`（强制校验目标仓库为 **Private**，拒绝向任何公开仓库上报），支持脱敏日志、按小时去重的自动严重异常上报与手动「立即上报脱敏诊断」，可在 **权限 / 登录 → 6. 本机运行自检与实时日志** 中配置。
+
 ## v1.3.0：Projects & 对话侧边栏、本机/远程切换与双向 Remote Control
 
 - **左侧 Projects & 对话抽屉（Navigation Drawer）**：点击左上角 `☰` 按钮或从屏幕左边缘右滑打开，集中管理多项目（切换/新建项目）与历史对话列表，支持实时关键词搜索、一键同步远端/本地会话、发起新对话与删除历史记录。
