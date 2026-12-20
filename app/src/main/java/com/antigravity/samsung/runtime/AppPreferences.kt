@@ -135,7 +135,7 @@ class AppPreferences(private val context: Context) {
     companion object {
         const val DEFAULT_GITHUB_REPO = "jimone1/antigravity-samsung"
         const val DEFAULT_TELEMETRY_REPO = "jimone1/antigravity-samsung-telemetry"
-        const val REMOTE_HUB_URL = "https://antigravity.google"
+        const val REMOTE_HUB_URL = "https://antigravity.google.com"
 
         private const val KEY_AUTH_MODE = "auth_mode"
         private const val KEY_GEMINI_API_KEY = "gemini_api_key"

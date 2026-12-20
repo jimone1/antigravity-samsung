@@ -300,6 +300,14 @@ object AgyRuntimeManager {
         val targetId = record.id
         val projectLabel = record.project.ifBlank { "默认项目" }
         scope.launch(sessionIoDispatcher) {
+            sessionStore.clearDeleted(targetId)
+            sessionStore.recordSession(
+                id = targetId,
+                titleHint = record.title,
+                project = record.project,
+                isRemoteAgent = record.isRemoteAgent,
+                messageCount = record.messageCount
+            )
             val cached = sessionStore.loadTranscript(targetId)
             if (_conversationId.value == targetId && _messages.value.isEmpty()) {
                 if (cached.isNotEmpty()) {

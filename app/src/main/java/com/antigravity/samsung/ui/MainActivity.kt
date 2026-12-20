@@ -14,6 +14,7 @@ import android.view.View
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.LinearLayout
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.SystemBarStyle
@@ -254,6 +255,9 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this, "已开启新对话", Toast.LENGTH_SHORT).show()
             }
         }
+        binding.btnDrawerResumeById.setOnClickListener {
+            showResumeByIdDialog()
+        }
 
         binding.btnSettings.setOnClickListener { openSettings() }
         binding.btnQuickLogin.setOnClickListener { openSettings() }
@@ -394,6 +398,79 @@ class MainActivity : AppCompatActivity() {
                 confirmIfThinking("创建并切换至项目「$name」") {
                     AgyRuntimeManager.selectProject(name, createNew = true)
                     Toast.makeText(this, "已创建并切换至项目：$name", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .show()
+    }
+
+    private fun showResumeByIdDialog() {
+        val density = resources.displayMetrics.density
+        val padH = (20 * density).toInt()
+        val padV = (8 * density).toInt()
+        val gap = (10 * density).toInt()
+
+        val etConvId = EditText(this).apply {
+            hint = "云端 Conversation ID（如 UUID）"
+            isSingleLine = true
+            setTextColor(ContextCompat.getColor(context, R.color.text_primary))
+            setHintTextColor(ContextCompat.getColor(context, R.color.text_muted))
+        }
+        val etProject = EditText(this).apply {
+            hint = "可选：Project 名称或 ID"
+            isSingleLine = true
+            setText(AgyRuntimeManager.activeProject.value)
+            setTextColor(ContextCompat.getColor(context, R.color.text_primary))
+            setHintTextColor(ContextCompat.getColor(context, R.color.text_muted))
+        }
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(padH, padV, padH, 0)
+            addView(etConvId)
+            addView(
+                etProject,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = gap }
+            )
+        }
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle("按 ID 接入云端会话")
+            .setView(container)
+            .setNegativeButton("取消", null)
+            .setPositiveButton("接入并打开") { _, _ ->
+                val convId = etConvId.text?.toString().orEmpty().trim()
+                val project = etProject.text?.toString().orEmpty().trim()
+                if (!SessionStore.isValidSessionId(convId)) {
+                    Toast.makeText(
+                        this,
+                        "Conversation ID 无效（需 4–100 位字母/数字/._-，且不能以 - 开头）",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    return@setPositiveButton
+                }
+                if (project.isNotEmpty() && !SessionStore.isValidProjectName(project)) {
+                    Toast.makeText(
+                        this,
+                        "Project 名称无效（1–64 字符，不能以 - 开头，不允许包含 .. 或控制字符）",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    return@setPositiveButton
+                }
+                confirmIfThinking("接入云端会话") {
+                    val record = SessionRecord(
+                        id = convId,
+                        title = "云端会话 ${convId.take(8)}",
+                        project = project,
+                        isRemoteAgent = true,
+                        updatedAtMs = System.currentTimeMillis(),
+                        messageCount = 0
+                    )
+                    AgyRuntimeManager.openConversation(record)
+                    binding.drawerLayout.closeDrawer(GravityCompat.START)
+                    Toast.makeText(this, "已接入云端会话 ${convId.take(8)}", Toast.LENGTH_SHORT).show()
                 }
             }
             .show()
@@ -797,7 +874,7 @@ class MainActivity : AppCompatActivity() {
                             binding.tvDrawerEmpty.text = if (query.isNotBlank()) {
                                 "未找到匹配「$query」的对话"
                             } else {
-                                "暂无历史对话，点「同步」拉取或直接开始聊天"
+                                "暂无本机历史对话。\n点上方「🌐 Remote Hub」查看全部云端 Projects & 历史，或点「按 ID 接入云端会话」。"
                             }
                         } else {
                             binding.tvDrawerEmpty.visibility = View.GONE
