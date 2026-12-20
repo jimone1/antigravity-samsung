@@ -335,7 +335,7 @@
                 </LinearLayout>
             </LinearLayout>
 
-            <!-- 3. Runtime & Model Config Card -->
+            <!-- 3. Workspace & Default Execution Mode Card -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -347,42 +347,16 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="3. 模型与运行参数"
+                    android:text="3. 工作目录与默认模式"
                     android:textColor="@color/accent_blue"
                     android:textSize="15sp"
                     android:textStyle="bold" />
 
                 <EditText
-                    android:id="@+id/etModelOverride"
-                    android:layout_width="match_parent"
-                    android:layout_height="44dp"
-                    android:layout_marginTop="10dp"
-                    android:background="@drawable/bg_tool_card"
-                    android:hint="模型名称（留空使用账号默认）"
-                    android:inputType="textNoSuggestions"
-                    android:paddingHorizontal="10dp"
-                    android:textColor="@color/text_primary"
-                    android:textColorHint="@color/text_muted"
-                    android:textSize="13sp" />
-
-                <EditText
-                    android:id="@+id/etEffortOverride"
-                    android:layout_width="match_parent"
-                    android:layout_height="44dp"
-                    android:layout_marginTop="8dp"
-                    android:background="@drawable/bg_tool_card"
-                    android:hint="推理深度 effort（留空 / low / medium / high）"
-                    android:inputType="textNoSuggestions"
-                    android:paddingHorizontal="10dp"
-                    android:textColor="@color/text_primary"
-                    android:textColorHint="@color/text_muted"
-                    android:textSize="13sp" />
-
-                <EditText
                     android:id="@+id/etWorkspacePath"
                     android:layout_width="match_parent"
                     android:layout_height="44dp"
-                    android:layout_marginTop="8dp"
+                    android:layout_marginTop="10dp"
                     android:background="@drawable/bg_tool_card"
                     android:hint="工作目录（默认 App 私有安全目录；可手动改为 /sdcard/...）"
                     android:inputType="textNoSuggestions"
@@ -430,7 +404,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
-                    android:text="保存配置并重启 agy 会话"
+                    android:text="保存工作目录配置"
                     app:backgroundTint="@color/accent_blue" />
             </LinearLayout>
 

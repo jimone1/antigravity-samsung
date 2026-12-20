@@ -7,19 +7,22 @@ import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.Locale
 import java.util.UUID
 
 data class SessionRecord(
     val id: String,
     val title: String,
     val project: String,
-    val isRemoteAgent: Boolean,
+    val model: String = "",
+    val effort: String = "",
     val updatedAtMs: Long,
     val messageCount: Int
 )
 
 /**
- * Private on-device store for Projects, Conversation history index, deleted tombstones, and local chat transcripts.
+ * Private on-device store for Projects, Conversation history index (with per-conversation model & effort),
+ * deleted tombstones, and local chat transcripts.
  * Stored strictly under `context.filesDir/sessions` (never on shared storage).
  */
 class SessionStore(context: Context) {
@@ -60,7 +63,8 @@ class SessionStore(context: Context) {
         id: String,
         titleHint: String,
         project: String,
-        isRemoteAgent: Boolean,
+        model: String = "",
+        effort: String = "",
         messageCount: Int
     ) {
         val cleanId = id.trim()
@@ -68,6 +72,8 @@ class SessionStore(context: Context) {
 
         val cleanHint = titleHint.trim().replace(MULTI_SPACE_REGEX, " ").take(MAX_TITLE_CHARS)
         val cleanProject = project.trim().takeIf { isValidProjectName(it) }.orEmpty()
+        val cleanModel = sanitizeModel(model)
+        val cleanEffort = sanitizeEffort(effort)
         val now = System.currentTimeMillis()
 
         synchronized(lock) {
@@ -94,13 +100,34 @@ class SessionStore(context: Context) {
                 id = cleanId,
                 title = finalTitle,
                 project = finalProject,
-                isRemoteAgent = isRemoteAgent,
+                model = cleanModel,
+                effort = cleanEffort,
                 updatedAtMs = now,
                 messageCount = messageCount.coerceAtLeast(0)
             )
             val sorted = map.values.sortedByDescending { it.updatedAtMs }.take(MAX_SESSIONS)
             saveIndexLocked(sorted)
             publishLocked(sorted)
+        }
+    }
+
+    fun updateSessionConfig(id: String, model: String, effort: String) {
+        val cleanId = id.trim()
+        if (!isValidSessionId(cleanId)) return
+        val cleanModel = sanitizeModel(model)
+        val cleanEffort = sanitizeEffort(effort)
+
+        synchronized(lock) {
+            if (cleanId in deletedIds) return
+            val current = _sessions.value.toMutableList()
+            val idx = current.indexOfFirst { it.id == cleanId }
+            if (idx < 0) return
+            val existing = current[idx]
+            val updated = existing.copy(model = cleanModel, effort = cleanEffort)
+            if (updated == existing) return
+            current[idx] = updated
+            saveIndexLocked(current)
+            publishLocked(current)
         }
     }
 
@@ -235,7 +262,8 @@ class SessionStore(context: Context) {
                         id = cleanId,
                         title = cliTitle.ifEmpty { cleanId.take(12) },
                         project = cliProject,
-                        isRemoteAgent = cli.isRemote,
+                        model = "",
+                        effort = "",
                         updatedAtMs = cli.updatedAtMs,
                         messageCount = 0
                     )
@@ -248,11 +276,9 @@ class SessionStore(context: Context) {
                     }
                     val mergedProject = existing.project.ifEmpty { cliProject }
                     val mergedUpdated = maxOf(existing.updatedAtMs, cli.updatedAtMs)
-                    val mergedRemote = existing.isRemoteAgent || cli.isRemote
                     val updated = existing.copy(
                         title = mergedTitle,
                         project = mergedProject,
-                        isRemoteAgent = mergedRemote,
                         updatedAtMs = mergedUpdated
                     )
                     if (updated != existing) {
@@ -374,12 +400,15 @@ class SessionStore(context: Context) {
                         if (!isValidSessionId(id) || id in deletedSet) continue
                         val title = obj.optCleanString("title").ifEmpty { id.take(12) }
                         val project = obj.optCleanString("project").takeIf { isValidProjectName(it) }.orEmpty()
+                        val model = sanitizeModel(obj.optCleanString("model"))
+                        val effort = sanitizeEffort(obj.optCleanString("effort"))
                         add(
                             SessionRecord(
                                 id = id,
                                 title = title,
                                 project = project,
-                                isRemoteAgent = obj.optBoolean("isRemoteAgent", false),
+                                model = model,
+                                effort = effort,
                                 updatedAtMs = obj.optLong("updatedAtMs", 0L),
                                 messageCount = obj.optInt("messageCount", 0).coerceAtLeast(0)
                             )
@@ -409,7 +438,8 @@ class SessionStore(context: Context) {
                     .put("id", s.id)
                     .put("title", s.title)
                     .put("project", s.project)
-                    .put("isRemoteAgent", s.isRemoteAgent)
+                    .put("model", s.model)
+                    .put("effort", s.effort)
                     .put("updatedAtMs", s.updatedAtMs)
                     .put("messageCount", s.messageCount)
             )
@@ -439,6 +469,16 @@ class SessionStore(context: Context) {
             t.equals("New chat", ignoreCase = true) ||
             t.equals("Untitled", ignoreCase = true) ||
             t == "新对话"
+    }
+
+    private fun sanitizeModel(raw: String): String {
+        val trimmed = raw.trim()
+        return if (ModelListParser.isValidModelId(trimmed)) trimmed else ""
+    }
+
+    private fun sanitizeEffort(raw: String): String {
+        val trimmed = raw.trim().lowercase(Locale.US)
+        return if (trimmed in VALID_EFFORTS) trimmed else ""
     }
 
     private fun atomicWriteBytes(target: File, bytes: ByteArray) {
@@ -472,6 +512,7 @@ class SessionStore(context: Context) {
 
         val SAFE_ID_REGEX = Regex("^[A-Za-z0-9_][A-Za-z0-9._-]{3,99}$")
         val SAFE_PROJECT_REGEX = Regex("^[\\p{L}\\p{N} ._/-]{1,64}$")
+        private val VALID_EFFORTS = setOf("", "low", "medium", "high", "xhigh")
         private val MULTI_SPACE_REGEX = Regex("\\s+")
 
         fun isValidSessionId(id: String): Boolean {

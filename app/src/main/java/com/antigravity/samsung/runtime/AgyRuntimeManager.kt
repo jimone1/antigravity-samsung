@@ -38,6 +38,8 @@ object AgyRuntimeManager {
     private val SENSITIVE_URL_QUERY_REGEX = Regex("""(https?://[^\s"'<>?]+)\?[^\s"'<>]+""")
     private val SENSITIVE_BEARER_REGEX = Regex("""(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+""")
     private val SENSITIVE_KV_REGEX = Regex("""(?i)\b(token|code|secret|password|key|pairing[_-]?code)\s*[:=]\s*\S+""")
+    private val EMAIL_REGEX = Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}")
+    private val VALID_EFFORTS = setOf("", "low", "medium", "high", "xhigh")
 
     private val exceptionHandler = CoroutineExceptionHandler { _, throwable ->
         DiagnosticLog.log(
@@ -95,8 +97,17 @@ object AgyRuntimeManager {
     private val _activeProject = MutableStateFlow("")
     val activeProject: StateFlow<String> = _activeProject.asStateFlow()
 
-    private val _isRemoteAgentMode = MutableStateFlow(false)
-    val isRemoteAgentMode: StateFlow<Boolean> = _isRemoteAgentMode.asStateFlow()
+    private val _availableModels = MutableStateFlow(ModelListParser.DEFAULT_MODELS)
+    val availableModels: StateFlow<List<ModelOption>> = _availableModels.asStateFlow()
+
+    private val _currentModel = MutableStateFlow("")
+    val currentModel: StateFlow<String> = _currentModel.asStateFlow()
+
+    private val _currentEffort = MutableStateFlow("")
+    val currentEffort: StateFlow<String> = _currentEffort.asStateFlow()
+
+    private val _userAvatarLabel = MutableStateFlow("A")
+    val userAvatarLabel: StateFlow<String> = _userAvatarLabel.asStateFlow()
 
     private val _remoteControlStatus = MutableStateFlow("未检测")
     val remoteControlStatus: StateFlow<String> = _remoteControlStatus.asStateFlow()
@@ -175,7 +186,9 @@ object AgyRuntimeManager {
             }
             HealthMonitor.onHighSeverityEvent = autoReportHandler
             _activeProject.value = prefs.activeProject
-            _isRemoteAgentMode.value = prefs.isRemoteAgentMode
+            _currentModel.value = prefs.modelOverride.trim().takeIf { ModelListParser.isValidModelId(it) }.orEmpty()
+            _currentEffort.value = prefs.reasoningEffort.trim().lowercase(Locale.US)
+                .takeIf { it in VALID_EFFORTS }.orEmpty()
             // Always start in REQUEST_REVIEW on cold start; Turbo Mode is memory-only for the current session.
             _executionMode.value = ExecutionMode.REQUEST_REVIEW
             ShizukuBridge.init(appContext)
@@ -201,13 +214,14 @@ object AgyRuntimeManager {
             syncAgyConfigs()
             probeVersion()
             refreshAuthStatus()
+            refreshAvailableModels()
             refreshConversationsFromCli()
         }
 
         scope.launch {
             pluginStore.customTools.drop(1).collect {
                 ensureWorkspaceContextFile()
-                scheduleOrRecycleWarmProcessForToolUpdate()
+                scheduleOrRecycleWarmProcess("custom tools update")
             }
         }
     }
@@ -248,14 +262,68 @@ object AgyRuntimeManager {
         DiagnosticLog.log("Mode", "Execution mode -> $mode (session-only)")
     }
 
-    fun switchTargetMode(remoteAgent: Boolean) {
-        if (_isRemoteAgentMode.value == remoteAgent) return
-        stopSession()
-        _conversationId.value = null
-        _messages.update { emptyList() }
-        prefs.isRemoteAgentMode = remoteAgent
-        _isRemoteAgentMode.value = remoteAgent
-        DiagnosticLog.log("Runtime", "Switched target mode -> ${if (remoteAgent) "Remote Agent" else "Local Samsung"}")
+    fun refreshAvailableModels() {
+        if (!initialized) return
+        scope.launch {
+            val bin = agyBinaryFile()
+            if (!bin.exists()) return@launch
+            try {
+                val res = AgyCli.runAgy(
+                    binary = bin,
+                    args = listOf("models"),
+                    cwd = writableWorkspaceDir(),
+                    env = buildEnvironment(),
+                    timeoutSeconds = 15
+                )
+                if (res.exitCode == 0 && res.stdout.isNotBlank()) {
+                    val parsed = ModelListParser.parseCliModels(res.stdout)
+                    _availableModels.value = parsed
+                    DiagnosticLog.log("Models", "Loaded ${parsed.size} model options from CLI")
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                DiagnosticLog.log("Models", "Model list refresh skipped: ${t.message}")
+            }
+        }
+    }
+
+    fun setConversationModel(modelId: String) {
+        val trimmed = modelId.trim()
+        if (!ModelListParser.isValidModelId(trimmed)) return
+        val unchanged = _currentModel.value == trimmed && prefs.modelOverride == trimmed
+        _currentModel.value = trimmed
+        prefs.modelOverride = trimmed
+        val convId = _conversationId.value
+        if (!convId.isNullOrBlank()) {
+            val effortSnap = _currentEffort.value
+            scope.launch(sessionIoDispatcher) {
+                sessionStore.updateSessionConfig(convId, trimmed, effortSnap)
+            }
+        }
+        if (!unchanged) {
+            DiagnosticLog.log("Runtime", "Conversation model -> ${trimmed.ifBlank { "(default)" }}")
+            scheduleOrRecycleWarmProcess("model change")
+        }
+    }
+
+    fun setConversationEffort(effort: String) {
+        val trimmed = effort.trim().lowercase(Locale.US)
+        if (trimmed !in VALID_EFFORTS) return
+        val unchanged = _currentEffort.value == trimmed && prefs.reasoningEffort == trimmed
+        _currentEffort.value = trimmed
+        prefs.reasoningEffort = trimmed
+        val convId = _conversationId.value
+        if (!convId.isNullOrBlank()) {
+            val modelSnap = _currentModel.value
+            scope.launch(sessionIoDispatcher) {
+                sessionStore.updateSessionConfig(convId, modelSnap, trimmed)
+            }
+        }
+        if (!unchanged) {
+            DiagnosticLog.log("Runtime", "Conversation effort -> ${trimmed.ifBlank { "(default)" }}")
+            scheduleOrRecycleWarmProcess("effort change")
+        }
     }
 
     fun selectProject(projectName: String, createNew: Boolean = false) {
@@ -280,10 +348,13 @@ object AgyRuntimeManager {
 
     fun openConversation(record: SessionRecord) {
         if (!SessionStore.isValidSessionId(record.id)) return
+        val safeModel = record.model.trim().takeIf { ModelListParser.isValidModelId(it) }.orEmpty()
+        val safeEffort = record.effort.trim().lowercase(Locale.US).takeIf { it in VALID_EFFORTS }.orEmpty()
         if (
             _conversationId.value == record.id &&
             _activeProject.value == record.project &&
-            _isRemoteAgentMode.value == record.isRemoteAgent &&
+            _currentModel.value == safeModel &&
+            _currentEffort.value == safeEffort &&
             _messages.value.isNotEmpty()
         ) {
             return
@@ -292,8 +363,8 @@ object AgyRuntimeManager {
         _conversationId.value = record.id
         _activeProject.value = record.project
         prefs.activeProject = record.project
-        _isRemoteAgentMode.value = record.isRemoteAgent
-        prefs.isRemoteAgentMode = record.isRemoteAgent
+        _currentModel.value = safeModel
+        _currentEffort.value = safeEffort
         pendingNewProject = false
         _messages.update { emptyList() }
 
@@ -305,7 +376,8 @@ object AgyRuntimeManager {
                 id = targetId,
                 titleHint = record.title,
                 project = record.project,
-                isRemoteAgent = record.isRemoteAgent,
+                model = safeModel,
+                effort = safeEffort,
                 messageCount = record.messageCount
             )
             val cached = sessionStore.loadTranscript(targetId)
@@ -723,7 +795,8 @@ object AgyRuntimeManager {
         convId: String?,
         items: List<ChatItem>,
         project: String,
-        isRemoteAgent: Boolean
+        model: String,
+        effort: String
     ) {
         if (!initialized || convId.isNullOrBlank() || !SessionStore.isValidSessionId(convId)) return
         scope.launch(sessionIoDispatcher) {
@@ -732,7 +805,8 @@ object AgyRuntimeManager {
                 id = convId,
                 titleHint = titleHint,
                 project = project,
-                isRemoteAgent = isRemoteAgent,
+                model = model,
+                effort = effort,
                 messageCount = items.size
             )
             if (items.isNotEmpty()) {
@@ -794,7 +868,7 @@ object AgyRuntimeManager {
         }
     }
 
-    private fun scheduleOrRecycleWarmProcessForToolUpdate() {
+    private fun scheduleOrRecycleWarmProcess(reason: String) {
         val procToRecycle: Process?
         val stdinToRecycle: BufferedWriter?
         synchronized(processLock) {
@@ -804,7 +878,7 @@ object AgyRuntimeManager {
             }
             if (_sessionState.value is SessionState.Thinking) {
                 needsRecycleAfterTurn = true
-                DiagnosticLog.log("Plugins", "Custom tools updated mid-turn; queued warm process recycle after Result")
+                DiagnosticLog.log("Runtime", "Queued warm process recycle after Result ($reason)")
                 return
             }
             procToRecycle = activeProcess
@@ -816,7 +890,7 @@ object AgyRuntimeManager {
                 _sessionState.value = SessionState.Idle
             }
         }
-        DiagnosticLog.log("Plugins", "Recycled warm libagy.so immediately to load updated custom tools")
+        DiagnosticLog.log("Runtime", "Recycled warm libagy.so immediately ($reason)")
         scope.launch {
             runCatching { procToRecycle?.destroyForcibly() }
             runCatching { stdinToRecycle?.close() }
@@ -840,15 +914,11 @@ object AgyRuntimeManager {
     private fun writableWorkspaceDir(): File = prefs.resolveWritableWorkspace()
 
     fun applySettingsAndRestart(
-        model: String,
-        effort: String,
         workspace: String,
         mode: ExecutionMode
     ) {
         _executionMode.value = mode
         scope.launch {
-            prefs.modelOverride = model
-            prefs.reasoningEffort = effort
             prefs.workspacePath = workspace
             stopSession()
             ensureWorkspaceContextFile()
@@ -862,7 +932,10 @@ object AgyRuntimeManager {
             _conversationId.value = null
             stopSession()
             syncAgyConfigs()
-            refreshAuthStatus()
+            val status = refreshAuthStatus()
+            if (status is AuthStatus.SignedIn) {
+                refreshAvailableModels()
+            }
         }
     }
 
@@ -874,7 +947,10 @@ object AgyRuntimeManager {
             _conversationId.value = null
             stopSession()
             syncAgyConfigs()
-            refreshAuthStatus()
+            val status = refreshAuthStatus()
+            if (status is AuthStatus.SignedIn) {
+                refreshAvailableModels()
+            }
         }
     }
 
@@ -1134,6 +1210,20 @@ object AgyRuntimeManager {
         }
     }
 
+    private fun computeAvatarLabel(status: AuthStatus): String = when (status) {
+        is AuthStatus.Checking -> "A"
+        is AuthStatus.SignedOut -> "?"
+        is AuthStatus.SignedIn -> {
+            if (prefs.authMode == AuthMode.GEMINI_API_KEY) {
+                "K"
+            } else {
+                val emailMatch = EMAIL_REGEX.find(status.detail)?.value
+                val initial = emailMatch?.firstOrNull { it.isLetterOrDigit() }?.uppercaseChar()
+                initial?.toString() ?: "G"
+            }
+        }
+    }
+
     suspend fun refreshAuthStatus(): AuthStatus = withContext(Dispatchers.IO) {
         if (prefs.authMode == AuthMode.GEMINI_API_KEY) {
             val st = if (prefs.geminiApiKey.isNotBlank()) {
@@ -1142,14 +1232,17 @@ object AgyRuntimeManager {
                 AuthStatus.SignedOut("请先填入 Gemini API Key")
             }
             _authStatus.value = st
+            _userAvatarLabel.value = computeAvatarLabel(st)
             return@withContext st
         }
 
         _authStatus.value = AuthStatus.Checking
+        _userAvatarLabel.value = computeAvatarLabel(AuthStatus.Checking)
         val bin = agyBinaryFile()
         if (!bin.exists()) {
             val st = AuthStatus.SignedOut("未找到 libagy.so")
             _authStatus.value = st
+            _userAvatarLabel.value = computeAvatarLabel(st)
             return@withContext st
         }
         try {
@@ -1172,12 +1265,14 @@ object AgyRuntimeManager {
             val logged = LogRedactor.redact(firstOutLine ?: firstErrLine ?: "(empty)").take(160)
             DiagnosticLog.log("Auth", "login --status exit=${res.exitCode} -> $logged")
             _authStatus.value = st
+            _userAvatarLabel.value = computeAvatarLabel(st)
             st
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
             val st = AuthStatus.SignedOut("状态检测失败: ${t.message}")
             _authStatus.value = st
+            _userAvatarLabel.value = computeAvatarLabel(st)
             st
         }
     }
@@ -1193,7 +1288,10 @@ object AgyRuntimeManager {
                 binary = agyBinaryFile(),
                 cwd = writableWorkspaceDir(),
                 env = buildEnvironment(),
-                onSignedIn = { refreshAuthStatus() }
+                onSignedIn = {
+                    refreshAuthStatus()
+                    refreshAvailableModels()
+                }
             )
         }
     }
@@ -1345,21 +1443,18 @@ object AgyRuntimeManager {
             "--output-format", "stream-json",
             "--dangerously-skip-permissions"
         )
-        val model = prefs.modelOverride
-        if (model.isNotBlank()) {
+        val model = _currentModel.value.trim().takeIf { it.isNotEmpty() && ModelListParser.isValidModelId(it) }
+        if (model != null) {
             args += listOf("--model", model)
         }
-        val effort = prefs.reasoningEffort
-        if (effort.isNotBlank()) {
+        val effort = _currentEffort.value.trim().lowercase(Locale.US).takeIf { it.isNotEmpty() && it in VALID_EFFORTS }
+        if (effort != null) {
             args += listOf("--effort", effort)
         }
         val prevConvId = _conversationId.value?.trim()?.takeIf { SessionStore.isValidSessionId(it) }
         val usedConvId = prevConvId != null
         if (prevConvId != null) {
             args += listOf("--conversation", prevConvId)
-        }
-        if (_isRemoteAgentMode.value) {
-            args += "--remote-agent"
         }
         val project = _activeProject.value.trim()
         if (project.isNotBlank() && SessionStore.isValidProjectName(project)) {
@@ -1501,7 +1596,8 @@ object AgyRuntimeManager {
                         convId = recordedConvId,
                         items = _messages.value,
                         project = _activeProject.value,
-                        isRemoteAgent = _isRemoteAgentMode.value
+                        model = _currentModel.value,
+                        effort = _currentEffort.value
                     )
                 }
                 DiagnosticLog.log(
@@ -1613,7 +1709,8 @@ object AgyRuntimeManager {
                         convId = convIdToSave,
                         items = _messages.value,
                         project = _activeProject.value,
-                        isRemoteAgent = _isRemoteAgentMode.value
+                        model = _currentModel.value,
+                        effort = _currentEffort.value
                     )
                 }
                 var procToRecycle: Process? = null
@@ -1634,7 +1731,7 @@ object AgyRuntimeManager {
                 }
                 stopOrUpdateForegroundServiceAfterTurn()
                 if (procToRecycle != null || stdinToRecycle != null) {
-                    DiagnosticLog.log("Plugins", "Recycled warm libagy.so after turn to load updated custom tools")
+                    DiagnosticLog.log("Runtime", "Recycled warm libagy.so after turn to apply updated config")
                     scope.launch {
                         runCatching { procToRecycle?.destroyForcibly() }
                         runCatching { stdinToRecycle?.close() }
@@ -1681,13 +1778,15 @@ object AgyRuntimeManager {
         val snapshotConvId = _conversationId.value
         val snapshotItems = _messages.value
         val snapshotProject = _activeProject.value
-        val snapshotRemote = _isRemoteAgentMode.value
+        val snapshotModel = _currentModel.value
+        val snapshotEffort = _currentEffort.value
         if (initialized && !snapshotConvId.isNullOrBlank() && snapshotItems.isNotEmpty()) {
             persistConversationAsync(
                 convId = snapshotConvId,
                 items = snapshotItems,
                 project = snapshotProject,
-                isRemoteAgent = snapshotRemote
+                model = snapshotModel,
+                effort = snapshotEffort
             )
         }
         _sessionState.value = SessionState.Idle
@@ -1705,6 +1804,12 @@ object AgyRuntimeManager {
         stopSession()
         _conversationId.value = null
         _messages.update { emptyList() }
+        if (initialized) {
+            _currentModel.value = prefs.modelOverride.trim()
+                .takeIf { ModelListParser.isValidModelId(it) }.orEmpty()
+            _currentEffort.value = prefs.reasoningEffort.trim().lowercase(Locale.US)
+                .takeIf { it in VALID_EFFORTS }.orEmpty()
+        }
         DiagnosticLog.log("Runtime", "Started fresh conversation")
     }
 

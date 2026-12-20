@@ -2,6 +2,7 @@ package com.antigravity.samsung.ui
 
 import android.graphics.drawable.GradientDrawable
 import android.view.LayoutInflater
+import android.view.View
 import android.view.ViewGroup
 import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.DiffUtil
@@ -9,6 +10,8 @@ import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
 import com.antigravity.samsung.R
 import com.antigravity.samsung.databinding.ItemDrawerSessionBinding
+import com.antigravity.samsung.runtime.AgyRuntimeManager
+import com.antigravity.samsung.runtime.ModelListParser
 import com.antigravity.samsung.runtime.SessionRecord
 import java.time.Instant
 import java.time.ZoneId
@@ -63,12 +66,14 @@ class DrawerSessionAdapter(
 
             b.tvSessionTitle.text = record.title.ifBlank { record.id.take(12) }
 
-            if (record.isRemoteAgent) {
-                b.tvSessionTargetBadge.text = "☁️ Remote"
-                b.tvSessionTargetBadge.setTextColor(ContextCompat.getColor(ctx, R.color.accent_blue))
+            if (record.model.isNotBlank()) {
+                b.tvSessionModelBadge.visibility = View.VISIBLE
+                b.tvSessionModelBadge.text = ModelListParser.displayLabelForModel(
+                    record.model,
+                    AgyRuntimeManager.availableModels.value
+                )
             } else {
-                b.tvSessionTargetBadge.text = "📱 本机"
-                b.tvSessionTargetBadge.setTextColor(ContextCompat.getColor(ctx, R.color.accent_mint))
+                b.tvSessionModelBadge.visibility = View.GONE
             }
 
             b.tvSessionProject.text = record.project.ifBlank { "默认项目" }

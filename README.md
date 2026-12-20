@@ -27,22 +27,19 @@
    - **Google Antigravity 账号 OAuth**：内置 `agy login --no-browser` 向导，一键打开浏览器登录并回填授权码，支持随时取消进行中的登录流程。
    - **Gemini API Key**：自动同步 `~/.gemini/antigravity-cli/settings.json` (`"modelProvider": "gemini"`) 并注入 `GEMINI_API_KEY`。
 
+## v2.0.0：极简现代对话界面与按会话级模型/推理控制
+
+- **极简无干扰主界面**：移除顶部密集的状态胶囊与常驻授权按钮，改为 52dp 清爽顶栏（`☰` 历史抽屉、`Antigravity` 标题、非默认项目角标、`＋` 新对话与右上角**圆形用户头像**入口，点击头像进入全部账号、Shizuku 与诊断设置）。
+- **按会话独立控制栏（输入框上方）**：在聊天输入框正上方新增单行紧凑控制栏，随时为当前对话切换 **模型（`✦ 自动默认 ▾`）**、**推理深度（`推理: 默认 ▾`）** 与 **执行模式（`🛡 Review` / `⚡ Turbo`）**，不再需要进入全局设置反复修改。
+- **按需触发 Shizuku 授权**：主界面不再打扰式弹窗或堆砌 Shizuku 按钮；仅在切换到 **Turbo Mode** 或实际调用特权工具时按需引导 Shizuku 授权，日常对话零阻力。
+- **清爽左侧抽屉 + 云端 Remote Hub**：左侧抽屉聚焦本机历史对话搜索、项目切换、底部固定入口「🧩 扩展面板」与「🌐 云端 Remote Hub」（查看与管理账号下全部云端会话与 Projects）。
+
 ## v1.4.0：实时健康监控、本机诊断工具与私有 GitHub 遥测上报
 
 - **`AgyCli` `stdout` / `stderr` 分离修复**：严格拆分 CLI 子进程标准输出与标准错误流，避免警告或进度日志混入 JSON 解析结果，保障会话列表、认证检测与 `remote-control` 状态查询稳定可靠。
 - **实时 `HealthMonitor` 与主界面健康告警横幅**：持续监测本机运行时崩溃、认证失效、MCP / Shizuku 异常与关键错误；发现问题时在主界面顶部自动弹出紧凑的告警横幅，支持一键 **让本机诊断**、**上报私有仓** 或 **忽略**。
 - **内置诊断 MCP 工具**：新增 `read_app_diagnostics` 与 `report_app_diagnostics`，让手机上的 Antigravity 直接读取脱敏后的实时运行健康快照与诊断日志，并在用户授权下生成结构化故障报告。
-- **私有 GitHub 诊断遥测仓（Private-Only）**：默认指向私有仓库 `jimone1/antigravity-samsung-telemetry`（强制校验目标仓库为 **Private**，拒绝向任何公开仓库上报），支持脱敏日志、按小时去重的自动严重异常上报与手动「立即上报脱敏诊断」，可在 **权限 / 登录 → 6. 本机运行自检与实时日志** 中配置。
-
-## v1.3.0：Projects & 对话侧边栏、本机/远程切换与双向 Remote Control
-
-- **左侧 Projects & 对话抽屉（Navigation Drawer）**：点击左上角 `☰` 按钮或从屏幕左边缘右滑打开，集中管理多项目（切换/新建项目）与历史对话列表，支持实时关键词搜索、一键同步远端/本地会话、发起新对话与删除历史记录。
-- **本机三星 vs Remote Agent 执行目标切换**：点击顶部状态栏 `📱 本机三星` / `☁️ Remote Agent` 胶囊或在侧边栏直接切换：
-  - **📱 本机三星**：在手机本地 ARM64 CPU 上运行 `libagy.so`，直接调用本机 Shizuku ADB MCP 工具。
-  - **☁️ Remote Agent**：连接云端/远端 Antigravity Agent 处理重型代码与多仓库任务，对话记录按项目归档同步。
-- **🌐 Remote Hub 与双向 Remote Control**：
-  - 在侧边栏或 **权限 / 登录 → 4. Remote Hub & 双向 Remote Control** 中可一键打开 **Remote Hub (Web)** 管理远端 Agent 会话。
-  - 支持一键开关并刷新本机 `agy remote-control` 状态，让你既能从三星手机遥控远端 Agent，也能从桌面端 / Web 反向连接并控制这台三星手机上的 Antigravity 运行时。
+- **私有 GitHub 诊断遥测仓（Private-Only）**：默认指向私有仓库 `jimone1/antigravity-samsung-telemetry`（强制校验目标仓库为 **Private**，拒绝向任何公开仓库上报），支持脱敏日志、按小时去重的自动严重异常上报与手动「立即上报脱敏诊断」，可在 **设置 → 6. 本机运行自检与实时日志** 中配置。
 
 ## 双层自进化架构（Layer 1 热加载 + Layer 2 云端自迭代）
 

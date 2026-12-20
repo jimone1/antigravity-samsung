@@ -40,12 +40,6 @@ class AppPreferences(private val context: Context) {
             prefs.edit().putString(KEY_ACTIVE_PROJECT, toStore).apply()
         }
 
-    var isRemoteAgentMode: Boolean
-        get() = prefs.getBoolean(KEY_REMOTE_AGENT_MODE, false)
-        set(value) {
-            prefs.edit().putBoolean(KEY_REMOTE_AGENT_MODE, value).apply()
-        }
-
     var githubRepo: String
         get() {
             val saved = prefs.getString(KEY_GITHUB_REPO, null)?.trim().orEmpty()
@@ -148,7 +142,6 @@ class AppPreferences(private val context: Context) {
         private const val KEY_AUTO_REPORT_DIAGNOSTICS = "auto_report_diagnostics"
         private const val KEY_GITHUB_PAT = "github_pat"
         private const val KEY_ACTIVE_PROJECT = "active_project"
-        private const val KEY_REMOTE_AGENT_MODE = "is_remote_agent_mode"
 
         private val GITHUB_REPO_REGEX = Regex("^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 

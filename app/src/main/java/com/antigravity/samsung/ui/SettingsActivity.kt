@@ -104,8 +104,6 @@ class SettingsActivity : AppCompatActivity() {
 
         binding.etGeminiApiKey.setText(prefs.geminiApiKey)
         binding.etGeminiBaseUrl.setText(prefs.geminiBaseUrl)
-        binding.etModelOverride.setText(prefs.modelOverride)
-        binding.etEffortOverride.setText(prefs.reasoningEffort)
         binding.etWorkspacePath.setText(prefs.workspacePath)
 
         binding.rgExecutionMode.check(
@@ -258,20 +256,18 @@ class SettingsActivity : AppCompatActivity() {
         }
 
         binding.btnSaveRuntimeConfig.setOnClickListener {
-            val model = binding.etModelOverride.text?.toString().orEmpty()
-            val effort = binding.etEffortOverride.text?.toString().orEmpty()
             val workspace = binding.etWorkspacePath.text?.toString().orEmpty()
             val mode = if (binding.rgExecutionMode.checkedRadioButtonId == R.id.rbTurboMode) {
                 ExecutionMode.TURBO
             } else {
                 ExecutionMode.REQUEST_REVIEW
             }
-            AgyRuntimeManager.applySettingsAndRestart(model, effort, workspace, mode)
+            AgyRuntimeManager.applySettingsAndRestart(workspace, mode)
             updateBinarySummary(AgyRuntimeManager.agyVersion.value, AgyRuntimeManager.mcpPort.value)
             val saveMsg = if (mode == ExecutionMode.TURBO) {
-                "配置已保存（Turbo Mode 仅本次运行生效，重启后自动恢复 Request Review）"
+                "工作目录已保存（Turbo Mode 仅本次运行生效，重启后自动恢复 Request Review）"
             } else {
-                "配置已保存，下次发送消息将按新参数启动 agy"
+                "工作目录配置已保存，下次发送消息将按新目录启动 agy"
             }
             Toast.makeText(this, saveMsg, Toast.LENGTH_SHORT).show()
         }

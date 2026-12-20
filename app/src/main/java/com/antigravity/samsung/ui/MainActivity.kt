@@ -4,8 +4,8 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -14,7 +14,6 @@ import android.view.View
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.FrameLayout
-import android.widget.LinearLayout
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.SystemBarStyle
@@ -43,6 +42,7 @@ import com.antigravity.samsung.runtime.ExecutionMode
 import com.antigravity.samsung.runtime.HealthEvent
 import com.antigravity.samsung.runtime.HealthMonitor
 import com.antigravity.samsung.runtime.HealthSeverity
+import com.antigravity.samsung.runtime.ModelListParser
 import com.antigravity.samsung.runtime.PendingToolApproval
 import com.antigravity.samsung.runtime.QuickPromptSpec
 import com.antigravity.samsung.runtime.SessionRecord
@@ -226,28 +226,29 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupActions() {
+        // Minimalist Top Bar
         binding.btnDrawerMenu.setOnClickListener {
             drawerBackCallback.isEnabled = true
             binding.drawerLayout.openDrawer(GravityCompat.START)
             AgyRuntimeManager.refreshConversationsFromCli()
         }
-        binding.btnDrawerRemoteHub.setOnClickListener {
-            openUrlInBrowser(AppPreferences.REMOTE_HUB_URL)
-        }
-        binding.btnDrawerTargetLocal.setOnClickListener {
-            if (AgyRuntimeManager.isRemoteAgentMode.value) {
-                requestSwitchTargetMode(remoteAgent = false)
+        binding.btnNewChat.setOnClickListener {
+            confirmIfThinking("开启新对话") {
+                AgyRuntimeManager.newConversation()
+                Toast.makeText(this, "已开启新对话", Toast.LENGTH_SHORT).show()
             }
         }
-        binding.btnDrawerTargetRemote.setOnClickListener {
-            if (!AgyRuntimeManager.isRemoteAgentMode.value) {
-                requestSwitchTargetMode(remoteAgent = true)
-            }
-        }
-        binding.btnDrawerPickProject.setOnClickListener { showProjectPickerDialog() }
-        binding.btnRefreshSessions.setOnClickListener {
-            AgyRuntimeManager.refreshConversationsFromCli()
-        }
+        binding.btnUserAvatar.setOnClickListener { openSettings() }
+
+        // Empty State Login Prompt
+        binding.btnQuickLogin.setOnClickListener { openSettings() }
+
+        // Per-Chat Composer Controls
+        binding.chipModel.setOnClickListener { showModelPickerDialog() }
+        binding.chipEffort.setOnClickListener { showEffortPickerDialog() }
+        binding.chipMode.setOnClickListener { toggleExecutionMode() }
+
+        // Left Drawer
         binding.btnDrawerNewChat.setOnClickListener {
             confirmIfThinking("开启新对话") {
                 AgyRuntimeManager.newConversation()
@@ -255,23 +256,20 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this, "已开启新对话", Toast.LENGTH_SHORT).show()
             }
         }
-        binding.btnDrawerResumeById.setOnClickListener {
-            showResumeByIdDialog()
+        binding.btnRefreshSessions.setOnClickListener {
+            AgyRuntimeManager.refreshConversationsFromCli()
+        }
+        binding.btnDrawerPickProject.setOnClickListener { showProjectPickerDialog() }
+        binding.btnDrawerMiniApps.setOnClickListener {
+            binding.drawerLayout.closeDrawer(GravityCompat.START)
+            openMiniAppsPicker()
+        }
+        binding.btnDrawerRemoteHub.setOnClickListener {
+            binding.drawerLayout.closeDrawer(GravityCompat.START)
+            openUrlInBrowser(AppPreferences.REMOTE_HUB_URL)
         }
 
-        binding.btnSettings.setOnClickListener { openSettings() }
-        binding.btnQuickLogin.setOnClickListener { openSettings() }
-        binding.pillAuth.setOnClickListener { openSettings() }
-        binding.pillMcp.setOnClickListener { openSettings() }
-
-        binding.pillMode.setOnClickListener { toggleExecutionMode() }
-        binding.pillTarget.setOnClickListener {
-            requestSwitchTargetMode(remoteAgent = !AgyRuntimeManager.isRemoteAgentMode.value)
-        }
-        binding.pillShizuku.setOnClickListener { handleShizukuTap() }
-        binding.btnQuickAuthorizeShizuku.setOnClickListener { handleShizukuTap() }
-        binding.pillMiniApps.setOnClickListener { openMiniAppsPicker() }
-
+        // Safe Mode Banner
         binding.btnSafeResetPlugins.setOnClickListener { confirmSafeResetPlugins() }
         binding.btnSafeRollback.setOnClickListener { confirmSafeRollback() }
         binding.btnSafeDismiss.setOnClickListener {
@@ -279,13 +277,7 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "已退出安全模式并重新加载扩展", Toast.LENGTH_SHORT).show()
         }
 
-        binding.btnNewChat.setOnClickListener {
-            confirmIfThinking("开启新对话") {
-                AgyRuntimeManager.newConversation()
-                Toast.makeText(this, "已开启新对话", Toast.LENGTH_SHORT).show()
-            }
-        }
-
+        // Composer Send / Stop
         binding.btnSendOrStop.setOnClickListener {
             if (AgyRuntimeManager.sessionState.value is SessionState.Thinking) {
                 AgyRuntimeManager.stopSession()
@@ -308,22 +300,90 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun requestSwitchTargetMode(remoteAgent: Boolean) {
-        if (AgyRuntimeManager.isRemoteAgentMode.value == remoteAgent) return
-        val targetLabel = if (remoteAgent) "☁️ Remote Agent" else "📱 本机三星"
-        confirmIfThinking("切换为「$targetLabel」") {
-            performSwitchTargetMode(remoteAgent)
-        }
+    private fun showModelPickerDialog() {
+        val options = AgyRuntimeManager.availableModels.value
+        val activeId = AgyRuntimeManager.currentModel.value.trim()
+
+        val items = options.map { opt ->
+            val selected = opt.id.equals(activeId, ignoreCase = true)
+            if (selected) "✓ ${opt.label}" else opt.label
+        }.toMutableList()
+        items.add("+ 自定义模型 ID…")
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle("选择本对话模型")
+            .setItems(items.toTypedArray()) { _, which ->
+                if (which < options.size) {
+                    val chosen = options[which]
+                    AgyRuntimeManager.setConversationModel(chosen.id)
+                    Toast.makeText(this, "本对话模型：${chosen.label}", Toast.LENGTH_SHORT).show()
+                } else {
+                    showCustomModelDialog()
+                }
+            }
+            .setNegativeButton("取消", null)
+            .show()
     }
 
-    private fun performSwitchTargetMode(remoteAgent: Boolean) {
-        AgyRuntimeManager.switchTargetMode(remoteAgent)
-        val msg = if (remoteAgent) {
-            "已切换为 ☁️ Remote Agent 云端代理模式"
-        } else {
-            "已切换为 📱 本机三星设备模式"
+    private fun showCustomModelDialog() {
+        val density = resources.displayMetrics.density
+        val padH = (20 * density).toInt()
+        val padV = (8 * density).toInt()
+
+        val input = EditText(this).apply {
+            hint = "输入模型 ID（如 gemini-4-neon，留空恢复默认）"
+            isSingleLine = true
+            setText(AgyRuntimeManager.currentModel.value)
+            setTextColor(ContextCompat.getColor(context, R.color.text_primary))
+            setHintTextColor(ContextCompat.getColor(context, R.color.text_muted))
         }
-        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+        val container = FrameLayout(this).apply {
+            setPadding(padH, padV, padH, 0)
+            addView(input)
+        }
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle("自定义模型 ID")
+            .setView(container)
+            .setNegativeButton("取消", null)
+            .setPositiveButton("应用") { _, _ ->
+                val raw = input.text?.toString().orEmpty().trim()
+                if (!ModelListParser.isValidModelId(raw)) {
+                    Toast.makeText(
+                        this,
+                        "模型 ID 无效（不能以 - 开头或包含控制字符）",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    return@setPositiveButton
+                }
+                AgyRuntimeManager.setConversationModel(raw)
+                val label = ModelListParser.displayLabelForModel(
+                    raw,
+                    AgyRuntimeManager.availableModels.value
+                )
+                Toast.makeText(this, "本对话模型：$label", Toast.LENGTH_SHORT).show()
+            }
+            .show()
+    }
+
+    private fun showEffortPickerDialog() {
+        val options = ModelListParser.EFFORT_OPTIONS
+        val activeEffort = AgyRuntimeManager.currentEffort.value.trim()
+
+        val items = options.map { opt ->
+            val selected = opt.id.equals(activeEffort, ignoreCase = true)
+            if (selected) "✓ ${opt.label}" else opt.label
+        }.toTypedArray()
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle("选择推理深度")
+            .setItems(items) { _, which ->
+                val chosen = options[which]
+                AgyRuntimeManager.setConversationEffort(chosen.id)
+                Toast.makeText(this, "推理深度：${chosen.label}", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("取消", null)
+            .show()
     }
 
     private fun showProjectPickerDialog() {
@@ -398,79 +458,6 @@ class MainActivity : AppCompatActivity() {
                 confirmIfThinking("创建并切换至项目「$name」") {
                     AgyRuntimeManager.selectProject(name, createNew = true)
                     Toast.makeText(this, "已创建并切换至项目：$name", Toast.LENGTH_SHORT).show()
-                }
-            }
-            .show()
-    }
-
-    private fun showResumeByIdDialog() {
-        val density = resources.displayMetrics.density
-        val padH = (20 * density).toInt()
-        val padV = (8 * density).toInt()
-        val gap = (10 * density).toInt()
-
-        val etConvId = EditText(this).apply {
-            hint = "云端 Conversation ID（如 UUID）"
-            isSingleLine = true
-            setTextColor(ContextCompat.getColor(context, R.color.text_primary))
-            setHintTextColor(ContextCompat.getColor(context, R.color.text_muted))
-        }
-        val etProject = EditText(this).apply {
-            hint = "可选：Project 名称或 ID"
-            isSingleLine = true
-            setText(AgyRuntimeManager.activeProject.value)
-            setTextColor(ContextCompat.getColor(context, R.color.text_primary))
-            setHintTextColor(ContextCompat.getColor(context, R.color.text_muted))
-        }
-
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(padH, padV, padH, 0)
-            addView(etConvId)
-            addView(
-                etProject,
-                LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = gap }
-            )
-        }
-
-        MaterialAlertDialogBuilder(this)
-            .setTitle("按 ID 接入云端会话")
-            .setView(container)
-            .setNegativeButton("取消", null)
-            .setPositiveButton("接入并打开") { _, _ ->
-                val convId = etConvId.text?.toString().orEmpty().trim()
-                val project = etProject.text?.toString().orEmpty().trim()
-                if (!SessionStore.isValidSessionId(convId)) {
-                    Toast.makeText(
-                        this,
-                        "Conversation ID 无效（需 4–100 位字母/数字/._-，且不能以 - 开头）",
-                        Toast.LENGTH_LONG
-                    ).show()
-                    return@setPositiveButton
-                }
-                if (project.isNotEmpty() && !SessionStore.isValidProjectName(project)) {
-                    Toast.makeText(
-                        this,
-                        "Project 名称无效（1–64 字符，不能以 - 开头，不允许包含 .. 或控制字符）",
-                        Toast.LENGTH_LONG
-                    ).show()
-                    return@setPositiveButton
-                }
-                confirmIfThinking("接入云端会话") {
-                    val record = SessionRecord(
-                        id = convId,
-                        title = "云端会话 ${convId.take(8)}",
-                        project = project,
-                        isRemoteAgent = true,
-                        updatedAtMs = System.currentTimeMillis(),
-                        messageCount = 0
-                    )
-                    AgyRuntimeManager.openConversation(record)
-                    binding.drawerLayout.closeDrawer(GravityCompat.START)
-                    Toast.makeText(this, "已接入云端会话 ${convId.take(8)}", Toast.LENGTH_SHORT).show()
                 }
             }
             .show()
@@ -563,25 +550,78 @@ class MainActivity : AppCompatActivity() {
             AgyRuntimeManager.setExecutionMode(ExecutionMode.REQUEST_REVIEW)
             Toast.makeText(
                 this,
-                "Request Review 模式：高危/Shizuku 工具调用将请求确认",
+                "已切换为 Review 模式：高危工具调用将弹窗确认",
                 Toast.LENGTH_SHORT
             ).show()
             return
         }
 
-        MaterialAlertDialogBuilder(this)
-            .setTitle("切换到 Turbo Mode？")
-            .setMessage("开启 Turbo Mode 后，Shizuku 高权限命令和本地写入将自动放行；重启 App 后会自动恢复为 Request Review。")
-            .setNegativeButton("取消", null)
-            .setPositiveButton("确认开启") { _, _ ->
-                AgyRuntimeManager.setExecutionMode(ExecutionMode.TURBO)
-                Toast.makeText(
-                    this,
-                    "Turbo Mode 模式：本次运行期间工具调用将自动放行",
-                    Toast.LENGTH_SHORT
-                ).show()
+        val shizukuReady = ShizukuBridge.state.value is ShizukuState.Ready
+        if (shizukuReady) {
+            MaterialAlertDialogBuilder(this)
+                .setTitle("开启 Turbo Mode？")
+                .setMessage("开启后工具将自动放行（重启 App 后自动恢复为 Review 模式）。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("确认开启") { _, _ ->
+                    AgyRuntimeManager.setExecutionMode(ExecutionMode.TURBO)
+                    Toast.makeText(
+                        this,
+                        "⚡ Turbo Mode：本次运行期间工具调用将自动放行",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+                .show()
+        } else {
+            MaterialAlertDialogBuilder(this)
+                .setTitle("开启 Turbo Mode？")
+                .setMessage(
+                    "开启后工具将自动放行（重启 App 自动恢复安全模式）。\n\n" +
+                    "检测到 Shizuku ADB 尚未授权，如需执行高权限手机命令，可一并授权 Shizuku。"
+                )
+                .setNegativeButton("取消", null)
+                .setNeutralButton("仅开启 Turbo") { _, _ ->
+                    AgyRuntimeManager.setExecutionMode(ExecutionMode.TURBO)
+                    Toast.makeText(
+                        this,
+                        "⚡ Turbo Mode：本次运行期间工具调用将自动放行",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+                .setPositiveButton("开启并授权 Shizuku") { _, _ ->
+                    AgyRuntimeManager.setExecutionMode(ExecutionMode.TURBO)
+                    handleShizukuAuthorization()
+                }
+                .show()
+        }
+    }
+
+    private fun handleShizukuAuthorization() {
+        when (ShizukuBridge.state.value) {
+            is ShizukuState.PermissionDenied -> {
+                ShizukuBridge.requestPermission()
             }
-            .show()
+            is ShizukuState.Ready -> {
+                Toast.makeText(this, "Shizuku ADB 权限已连接！", Toast.LENGTH_SHORT).show()
+            }
+            is ShizukuState.NotRunning -> {
+                Toast.makeText(this, "请先打开 Shizuku App 并通过无线调试启动服务", Toast.LENGTH_LONG).show()
+                val launchIntent = packageManager.getLaunchIntentForPackage(ShizukuBridge.SHIZUKU_PACKAGE)
+                if (launchIntent != null) {
+                    startActivity(launchIntent)
+                } else {
+                    openSettings()
+                }
+            }
+            is ShizukuState.NotInstalled -> {
+                Toast.makeText(this, "未检测到 Shizuku，请在设置中查看安装与授权指引", Toast.LENGTH_LONG).show()
+                openSettings()
+            }
+            else -> {
+                if (!ShizukuBridge.requestPermission()) {
+                    openSettings()
+                }
+            }
+        }
     }
 
     private fun submitComposer() {
@@ -592,29 +632,9 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun handleShizukuTap() {
-        when (ShizukuBridge.state.value) {
-            is ShizukuState.PermissionDenied -> {
-                ShizukuBridge.requestPermission()
-            }
-            is ShizukuState.Ready -> {
-                Toast.makeText(this, "Shizuku ADB 权限已连接！", Toast.LENGTH_SHORT).show()
-            }
-            is ShizukuState.NotInstalled -> {
-                Toast.makeText(this, "请先安装 Shizuku 并通过无线调试启动", Toast.LENGTH_LONG).show()
-                openSettings()
-            }
-            is ShizukuState.NotRunning -> {
-                Toast.makeText(this, "请先打开 Shizuku App 并通过无线调试启动服务", Toast.LENGTH_LONG).show()
-                openSettings()
-            }
-            else -> openSettings()
-        }
-    }
-
     private fun sendPrompt(prompt: String): Boolean {
         if (AgyRuntimeManager.authStatus.value is AuthStatus.SignedOut) {
-            Toast.makeText(this, "请先在「权限 / 登录」中完成 Google 登录或配置 Gemini API Key", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "请先点击右上角头像完成 Google 登录或配置 API Key", Toast.LENGTH_LONG).show()
             openSettings()
             return false
         }
@@ -630,48 +650,13 @@ class MainActivity : AppCompatActivity() {
     private fun renderExecutionMode(mode: ExecutionMode) {
         when (mode) {
             ExecutionMode.REQUEST_REVIEW -> {
-                binding.pillMode.text = "🛡 Request Review"
-                binding.pillMode.setTextColor(ContextCompat.getColor(this, R.color.accent_mint))
+                binding.chipMode.text = "🛡 Review"
+                binding.chipMode.setTextColor(ContextCompat.getColor(this, R.color.accent_mint))
             }
             ExecutionMode.TURBO -> {
-                binding.pillMode.text = "⚡ Turbo Mode"
-                binding.pillMode.setTextColor(ContextCompat.getColor(this, R.color.accent_red))
+                binding.chipMode.text = "⚡ Turbo"
+                binding.chipMode.setTextColor(ContextCompat.getColor(this, R.color.accent_red))
             }
-        }
-    }
-
-    private fun renderTargetMode(isRemote: Boolean) {
-        val accentBlue = ContextCompat.getColor(this, R.color.accent_blue)
-        val accentMint = ContextCompat.getColor(this, R.color.accent_mint)
-        val bgCanvas = ContextCompat.getColor(this, R.color.bg_canvas)
-        val bgElevated = ContextCompat.getColor(this, R.color.bg_surface_elevated)
-        val textPrimary = ContextCompat.getColor(this, R.color.text_primary)
-        val strokeSubtle = ContextCompat.getColor(this, R.color.stroke_subtle)
-
-        if (isRemote) {
-            binding.pillTarget.text = "☁️ Remote Agent"
-            binding.pillTarget.setTextColor(accentBlue)
-            binding.etPrompt.hint = "向云端 Remote Agent 下达任务…"
-
-            binding.btnDrawerTargetRemote.backgroundTintList = ColorStateList.valueOf(accentBlue)
-            binding.btnDrawerTargetRemote.setTextColor(bgCanvas)
-            binding.btnDrawerTargetRemote.strokeColor = ColorStateList.valueOf(accentBlue)
-
-            binding.btnDrawerTargetLocal.backgroundTintList = ColorStateList.valueOf(bgElevated)
-            binding.btnDrawerTargetLocal.setTextColor(textPrimary)
-            binding.btnDrawerTargetLocal.strokeColor = ColorStateList.valueOf(strokeSubtle)
-        } else {
-            binding.pillTarget.text = "📱 本机三星"
-            binding.pillTarget.setTextColor(accentMint)
-            binding.etPrompt.hint = "给三星手机上的 Antigravity 下达任务…"
-
-            binding.btnDrawerTargetLocal.backgroundTintList = ColorStateList.valueOf(accentMint)
-            binding.btnDrawerTargetLocal.setTextColor(bgCanvas)
-            binding.btnDrawerTargetLocal.strokeColor = ColorStateList.valueOf(accentMint)
-
-            binding.btnDrawerTargetRemote.backgroundTintList = ColorStateList.valueOf(bgElevated)
-            binding.btnDrawerTargetRemote.setTextColor(textPrimary)
-            binding.btnDrawerTargetRemote.strokeColor = ColorStateList.valueOf(strokeSubtle)
         }
     }
 
@@ -705,22 +690,22 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderAuthStatus(auth: AuthStatus) {
-        when (auth) {
-            is AuthStatus.Checking -> {
-                binding.pillAuth.text = "认证检测中…"
-                binding.pillAuth.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
-            }
-            is AuthStatus.SignedIn -> {
-                binding.pillAuth.text = "✓ ${auth.detail.take(18)}"
-                binding.pillAuth.setTextColor(ContextCompat.getColor(this, R.color.accent_mint))
-                binding.btnQuickLogin.visibility = View.GONE
-            }
-            is AuthStatus.SignedOut -> {
-                binding.pillAuth.text = "未登录 (点此配置)"
-                binding.pillAuth.setTextColor(ContextCompat.getColor(this, R.color.accent_amber))
-                binding.btnQuickLogin.visibility = View.VISIBLE
-            }
+        val density = resources.displayMetrics.density
+        val strokeColorRes = when (auth) {
+            is AuthStatus.SignedIn -> R.color.accent_mint
+            is AuthStatus.SignedOut -> R.color.accent_amber
+            is AuthStatus.Checking -> R.color.stroke_subtle
         }
+        binding.btnUserAvatar.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(ContextCompat.getColor(this@MainActivity, R.color.bg_surface_elevated))
+            setStroke(
+                (1.5f * density).toInt().coerceAtLeast(1),
+                ContextCompat.getColor(this@MainActivity, strokeColorRes)
+            )
+        }
+        binding.btnQuickLogin.visibility =
+            if (auth is AuthStatus.SignedOut) View.VISIBLE else View.GONE
     }
 
     private fun renderHealthBanner(ev: HealthEvent?) {
@@ -758,7 +743,7 @@ class MainActivity : AppCompatActivity() {
             if (prefs.githubPat.isBlank()) {
                 Toast.makeText(
                     this,
-                    "请先在「权限 / 登录」中配置 GitHub Token，再上报脱敏诊断至私有仓库",
+                    "请先在设置中配置 GitHub Token，再上报脱敏诊断至私有仓库",
                     Toast.LENGTH_LONG
                 ).show()
                 openSettings()
@@ -804,15 +789,6 @@ class MainActivity : AppCompatActivity() {
 
                 launch {
                     AgyRuntimeManager.sessionState.collect { st ->
-                        binding.pillSession.text = "● ${st.label()}"
-                        val colorRes = when (st) {
-                            is SessionState.Ready -> R.color.accent_mint
-                            is SessionState.Thinking -> R.color.accent_amber
-                            is SessionState.Error -> R.color.accent_red
-                            is SessionState.Idle -> R.color.text_secondary
-                        }
-                        binding.pillSession.setTextColor(ContextCompat.getColor(this@MainActivity, colorRes))
-
                         val isBusy = st is SessionState.Thinking
                         binding.btnSendOrStop.text = if (isBusy) "停止" else "发送"
                         binding.btnSendOrStop.setBackgroundColor(
@@ -825,21 +801,50 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 launch {
+                    AgyRuntimeManager.userAvatarLabel.collect { label ->
+                        binding.btnUserAvatar.text = label.ifBlank { "A" }
+                    }
+                }
+
+                launch {
+                    AgyRuntimeManager.authStatus.collect { auth ->
+                        renderAuthStatus(auth)
+                    }
+                }
+
+                launch {
+                    combine(
+                        AgyRuntimeManager.currentModel,
+                        AgyRuntimeManager.availableModels
+                    ) { modelId, options ->
+                        ModelListParser.displayLabelForModel(modelId, options)
+                    }.collect { label ->
+                        binding.chipModel.text = "✦ $label ▾"
+                    }
+                }
+
+                launch {
+                    AgyRuntimeManager.currentEffort.collect { effort ->
+                        binding.chipEffort.text = "推理: ${ModelListParser.displayLabelForEffort(effort)} ▾"
+                    }
+                }
+
+                launch {
                     AgyRuntimeManager.executionMode.collect { mode ->
                         renderExecutionMode(mode)
                     }
                 }
 
                 launch {
-                    AgyRuntimeManager.isRemoteAgentMode.collect { isRemote ->
-                        renderTargetMode(isRemote)
-                    }
-                }
-
-                launch {
                     AgyRuntimeManager.activeProject.collect { project ->
+                        if (project.isNotBlank()) {
+                            binding.tvActiveProjectChip.visibility = View.VISIBLE
+                            binding.tvActiveProjectChip.text = "📁 $project"
+                        } else {
+                            binding.tvActiveProjectChip.visibility = View.GONE
+                        }
                         binding.tvDrawerActiveProject.text =
-                            "当前项目：${project.ifBlank { "默认项目" }}"
+                            "项目：${project.ifBlank { "默认项目" }}"
                     }
                 }
 
@@ -874,7 +879,7 @@ class MainActivity : AppCompatActivity() {
                             binding.tvDrawerEmpty.text = if (query.isNotBlank()) {
                                 "未找到匹配「$query」的对话"
                             } else {
-                                "暂无本机历史对话。\n点上方「🌐 Remote Hub」查看全部云端 Projects & 历史，或点「按 ID 接入云端会话」。"
+                                "暂无本机对话\n开始聊天后自动保存，或点击下方打开云端 Remote Hub"
                             }
                         } else {
                             binding.tvDrawerEmpty.visibility = View.GONE
@@ -926,45 +931,13 @@ class MainActivity : AppCompatActivity() {
 
                 launch {
                     AgyRuntimeManager.pluginStore.miniApps.collect { apps ->
-                        binding.pillMiniApps.text = "🧩 面板 (${apps.size})"
+                        binding.btnDrawerMiniApps.text = "🧩 扩展面板 (${apps.size})"
                     }
                 }
 
                 launch {
                     AgyRuntimeManager.pluginStore.openMiniAppEvents.collect { slug ->
                         MiniAppActivity.launch(this@MainActivity, slug)
-                    }
-                }
-
-                launch {
-                    ShizukuBridge.state.collect { sh ->
-                        binding.pillShizuku.text = sh.shortLabel()
-                        val colorRes = when (sh) {
-                            is ShizukuState.Ready -> R.color.accent_mint
-                            is ShizukuState.Connecting, is ShizukuState.PermissionDenied -> R.color.accent_amber
-                            else -> R.color.accent_red
-                        }
-                        binding.pillShizuku.setTextColor(ContextCompat.getColor(this@MainActivity, colorRes))
-                        binding.btnQuickAuthorizeShizuku.visibility =
-                            if (sh is ShizukuState.Ready) View.GONE else View.VISIBLE
-                    }
-                }
-
-                launch {
-                    AgyRuntimeManager.authStatus.collect { auth ->
-                        renderAuthStatus(auth)
-                    }
-                }
-
-                launch {
-                    AgyRuntimeManager.mcpPort.collect { port ->
-                        binding.pillMcp.text = if (port > 0) "MCP :$port" else "MCP 启动中…"
-                    }
-                }
-
-                launch {
-                    AgyRuntimeManager.agyVersion.collect { ver ->
-                        binding.tvSubtitle.text = "原生 ARM64 ($ver) • Shizuku MCP"
                     }
                 }
             }

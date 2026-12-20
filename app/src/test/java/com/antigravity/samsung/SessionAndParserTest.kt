@@ -1,6 +1,8 @@
 package com.antigravity.samsung
 
 import com.antigravity.samsung.runtime.ConversationListParser
+import com.antigravity.samsung.runtime.ModelListParser
+import com.antigravity.samsung.runtime.ModelOption
 import com.antigravity.samsung.runtime.SessionStore
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -159,5 +161,63 @@ class SessionAndParserTest {
         assertFalse(SessionStore.isValidProjectName("bad\u0000name"))
         assertFalse(SessionStore.isValidProjectName("bad\nname"))
         assertFalse(SessionStore.isValidProjectName("a".repeat(65)))
+    }
+
+    @Test
+    fun modelListParserParsesJsonAndPlainTextWithAnsiAndNoiseStripping() {
+        val jsonOutput = """
+            ERROR: logging before google.Init: initialized Android local timezone to America/New_York
+            {"models":[
+              {"id":"gemini-4-neon","label":"Gemini Neon"},
+              {"id":"gemini-4-neon","label":"Duplicate Neon"},
+              {"id":"gemini-5-preview","display_name":"Gemini 5 Preview"},
+              {"id":"--evil-flag","label":"Should Drop"}
+            ]}
+        """.trimIndent()
+
+        val fromJson = ModelListParser.parseCliModels(jsonOutput)
+        assertEquals(ModelOption("", "自动默认"), fromJson.first())
+        assertTrue(fromJson.any { it.id == "gemini-5-preview" && it.label == "Gemini 5 Preview" })
+        assertEquals(1, fromJson.count { it.id.equals("gemini-4-neon", ignoreCase = true) })
+        assertFalse(fromJson.any { it.id == "--evil-flag" })
+        // Merged with defaults
+        assertTrue(fromJson.any { it.id == "claude-opus-5-5-medium" })
+
+        val plainOutput = """
+            ERROR: logging before google.Init: initialized Android local timezone to America/New_York
+            Available models:
+            ${""}[32m* gemini-4-neon        Gemini Neon${""}[0m
+            * gemini-4-neon        Duplicate Neon
+            * Custom Pro (gemini-4-pro-exp)
+            * claude-opus-5-5-medium - Claude Opus 5.5
+        """.trimIndent()
+
+        val fromPlain = ModelListParser.parseCliModels(plainOutput)
+        assertEquals(ModelOption("", "自动默认"), fromPlain.first())
+        assertEquals(1, fromPlain.count { it.id.equals("gemini-4-neon", ignoreCase = true) })
+        assertTrue(fromPlain.any { it.id == "gemini-4-pro-exp" && it.label == "Custom Pro" })
+        assertTrue(fromPlain.any { it.id == "claude-sonnet-5-5-medium" })
+    }
+
+    @Test
+    fun modelListParserValidatesIdsAndFormatsLabels() {
+        assertTrue(ModelListParser.isValidModelId(""))
+        assertTrue(ModelListParser.isValidModelId("gemini-4-neon"))
+        assertTrue(ModelListParser.isValidModelId("Orchestrator (Neon)"))
+
+        assertFalse(ModelListParser.isValidModelId("--dangerously-skip-permissions"))
+        assertFalse(ModelListParser.isValidModelId("-x"))
+        assertFalse(ModelListParser.isValidModelId("gemini\nneon"))
+        assertFalse(ModelListParser.isValidModelId("a".repeat(81)))
+
+        assertEquals("自动默认", ModelListParser.displayLabelForModel(""))
+        assertEquals("Gemini Neon", ModelListParser.displayLabelForModel("gemini-4-neon"))
+        assertEquals("custom-model", ModelListParser.displayLabelForModel("custom-model"))
+
+        assertEquals("默认", ModelListParser.displayLabelForEffort(""))
+        assertEquals("Low", ModelListParser.displayLabelForEffort("low"))
+        assertEquals("Medium", ModelListParser.displayLabelForEffort("medium"))
+        assertEquals("High", ModelListParser.displayLabelForEffort("high"))
+        assertEquals("Extra", ModelListParser.displayLabelForEffort("xhigh"))
     }
 }

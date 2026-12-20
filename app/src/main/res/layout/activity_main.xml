@@ -14,565 +14,493 @@
         android:background="@color/bg_canvas"
         android:orientation="vertical">
 
-    <!-- Top App Header -->
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:paddingHorizontal="12dp"
-        android:paddingTop="10dp"
-        android:paddingBottom="6dp">
-
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/btnDrawerMenu"
-            style="@style/Widget.Material3.Button.OutlinedButton"
-            android:layout_width="40dp"
-            android:layout_height="36dp"
-            android:layout_marginEnd="10dp"
-            android:insetTop="0dp"
-            android:insetBottom="0dp"
-            android:minWidth="0dp"
-            android:paddingHorizontal="8dp"
-            android:text="☰"
-            android:textColor="@color/text_primary"
-            android:textSize="15sp"
-            app:strokeColor="@color/stroke_subtle" />
-
-        <LinearLayout
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:orientation="vertical">
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="Antigravity Samsung"
-                android:textColor="@color/text_primary"
-                android:textSize="19sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/tvSubtitle"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="原生 ARM64 本地运行 • Shizuku MCP"
-                android:textColor="@color/text_muted"
-                android:textSize="12sp" />
-        </LinearLayout>
-
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/btnNewChat"
-            style="@style/Widget.Material3.Button.OutlinedButton"
-            android:layout_width="wrap_content"
-            android:layout_height="36dp"
-            android:layout_marginEnd="8dp"
-            android:insetTop="0dp"
-            android:insetBottom="0dp"
-            android:minWidth="0dp"
-            android:paddingHorizontal="12dp"
-            android:text="新对话"
-            android:textColor="@color/text_primary"
-            android:textSize="12sp"
-            app:strokeColor="@color/stroke_subtle" />
-
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/btnSettings"
-            style="@style/Widget.Material3.Button.TonalButton"
-            android:layout_width="wrap_content"
-            android:layout_height="36dp"
-            android:insetTop="0dp"
-            android:insetBottom="0dp"
-            android:minWidth="0dp"
-            android:paddingHorizontal="12dp"
-            android:text="权限 / 登录"
-            android:textColor="@color/text_primary"
-            android:textSize="12sp"
-            app:backgroundTint="@color/bg_surface_elevated" />
-    </LinearLayout>
-
-    <!-- Live Status Pill Strip -->
-    <HorizontalScrollView
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:clipToPadding="false"
-        android:paddingHorizontal="14dp"
-        android:paddingBottom="8dp"
-        android:scrollbars="none">
-
-        <LinearLayout
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:orientation="horizontal">
-
-            <TextView
-                android:id="@+id/pillSession"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginEnd="8dp"
-                android:background="@drawable/bg_pill_status"
-                android:paddingHorizontal="10dp"
-                android:paddingVertical="5dp"
-                android:text="● 待机"
-                android:textColor="@color/text_secondary"
-                android:textSize="11sp" />
-
-            <TextView
-                android:id="@+id/pillMode"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginEnd="8dp"
-                android:background="@drawable/bg_pill_status"
-                android:clickable="true"
-                android:focusable="true"
-                android:paddingHorizontal="10dp"
-                android:paddingVertical="5dp"
-                android:text="🛡 Request Review"
-                android:textColor="@color/accent_mint"
-                android:textSize="11sp" />
-
-            <TextView
-                android:id="@+id/pillTarget"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginEnd="8dp"
-                android:background="@drawable/bg_pill_status"
-                android:clickable="true"
-                android:focusable="true"
-                android:paddingHorizontal="10dp"
-                android:paddingVertical="5dp"
-                android:text="📱 本机三星"
-                android:textColor="@color/accent_blue"
-                android:textSize="11sp" />
-
-            <TextView
-                android:id="@+id/pillShizuku"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginEnd="8dp"
-                android:background="@drawable/bg_pill_status"
-                android:paddingHorizontal="10dp"
-                android:paddingVertical="5dp"
-                android:text="Shizuku 检测中…"
-                android:textColor="@color/accent_amber"
-                android:textSize="11sp" />
-
-            <TextView
-                android:id="@+id/pillAuth"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginEnd="8dp"
-                android:background="@drawable/bg_pill_status"
-                android:paddingHorizontal="10dp"
-                android:paddingVertical="5dp"
-                android:text="认证检测中…"
-                android:textColor="@color/text_secondary"
-                android:textSize="11sp" />
-
-            <TextView
-                android:id="@+id/pillMcp"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginEnd="8dp"
-                android:background="@drawable/bg_pill_status"
-                android:paddingHorizontal="10dp"
-                android:paddingVertical="5dp"
-                android:text="MCP 启动中"
-                android:textColor="@color/accent_blue"
-                android:textSize="11sp" />
-
-            <TextView
-                android:id="@+id/pillMiniApps"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:background="@drawable/bg_pill_status"
-                android:clickable="true"
-                android:focusable="true"
-                android:paddingHorizontal="10dp"
-                android:paddingVertical="5dp"
-                android:text="🧩 面板 (0)"
-                android:textColor="@color/accent_blue"
-                android:textSize="11sp" />
-        </LinearLayout>
-    </HorizontalScrollView>
-
-    <View
-        android:layout_width="match_parent"
-        android:layout_height="1dp"
-        android:background="@color/stroke_subtle" />
-
-    <!-- Safe Mode Recovery Banner -->
-    <LinearLayout
-        android:id="@+id/bannerSafeMode"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:background="#2A1419"
-        android:orientation="vertical"
-        android:paddingHorizontal="14dp"
-        android:paddingVertical="10dp"
-        android:visibility="gone">
-
-        <TextView
-            android:id="@+id/tvSafeModeMsg"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="检测到连续启动异常，已进入安全模式（自定义插件已暂停加载）"
-            android:textColor="@color/accent_red"
-            android:textSize="12sp"
-            android:textStyle="bold" />
-
+        <!-- Minimalist Top Bar -->
         <LinearLayout
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:orientation="horizontal">
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnSafeResetPlugins"
-                style="@style/Widget.Material3.Button.OutlinedButton"
-                android:layout_width="0dp"
-                android:layout_height="34dp"
-                android:layout_marginEnd="6dp"
-                android:layout_weight="1"
-                android:insetTop="0dp"
-                android:insetBottom="0dp"
-                android:minWidth="0dp"
-                android:paddingHorizontal="8dp"
-                android:text="重置插件"
-                android:textColor="@color/accent_red"
-                android:textSize="11sp"
-                app:strokeColor="@color/accent_red" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnSafeRollback"
-                style="@style/Widget.Material3.Button.OutlinedButton"
-                android:layout_width="0dp"
-                android:layout_height="34dp"
-                android:layout_marginEnd="6dp"
-                android:layout_weight="1"
-                android:insetTop="0dp"
-                android:insetBottom="0dp"
-                android:minWidth="0dp"
-                android:paddingHorizontal="8dp"
-                android:text="回滚上一版"
-                android:textColor="@color/accent_amber"
-                android:textSize="11sp"
-                app:strokeColor="@color/accent_amber" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnSafeDismiss"
-                style="@style/Widget.Material3.Button.TonalButton"
-                android:layout_width="0dp"
-                android:layout_height="34dp"
-                android:layout_weight="1"
-                android:insetTop="0dp"
-                android:insetBottom="0dp"
-                android:minWidth="0dp"
-                android:paddingHorizontal="8dp"
-                android:text="恢复正常"
-                android:textColor="@color/text_primary"
-                android:textSize="11sp"
-                app:backgroundTint="@color/bg_surface_elevated" />
-        </LinearLayout>
-    </LinearLayout>
-
-    <!-- Real-Time Health Alert Banner -->
-    <LinearLayout
-        android:id="@+id/bannerHealthAlert"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:background="#261F10"
-        android:orientation="vertical"
-        android:paddingHorizontal="14dp"
-        android:paddingVertical="8dp"
-        android:visibility="gone">
-
-        <TextView
-            android:id="@+id/tvHealthAlertMsg"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:ellipsize="end"
-            android:maxLines="2"
-            android:text="检测到运行时异常，可点击下方立即诊断或脱敏上报"
-            android:textColor="@color/accent_amber"
-            android:textSize="12sp"
-            android:textStyle="bold" />
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
+            android:layout_height="52dp"
             android:gravity="center_vertical"
-            android:orientation="horizontal">
+            android:orientation="horizontal"
+            android:paddingHorizontal="12dp">
 
             <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnHealthAskAgy"
-                style="@style/Widget.Material3.Button.OutlinedButton"
-                android:layout_width="0dp"
-                android:layout_height="34dp"
-                android:layout_marginEnd="6dp"
-                android:layout_weight="1"
-                android:insetTop="0dp"
-                android:insetBottom="0dp"
-                android:minWidth="0dp"
-                android:paddingHorizontal="8dp"
-                android:text="让本机诊断"
-                android:textColor="@color/accent_amber"
-                android:textSize="11sp"
-                app:strokeColor="@color/accent_amber" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnHealthUpload"
-                style="@style/Widget.Material3.Button.TonalButton"
-                android:layout_width="0dp"
-                android:layout_height="34dp"
-                android:layout_marginEnd="6dp"
-                android:layout_weight="1"
-                android:insetTop="0dp"
-                android:insetBottom="0dp"
-                android:minWidth="0dp"
-                android:paddingHorizontal="8dp"
-                android:text="上报私有仓"
-                android:textColor="@color/text_primary"
-                android:textSize="11sp"
-                app:backgroundTint="@color/bg_surface_elevated" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnHealthDismiss"
+                android:id="@+id/btnDrawerMenu"
                 style="@style/Widget.Material3.Button.TextButton"
-                android:layout_width="wrap_content"
-                android:layout_height="34dp"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
                 android:insetTop="0dp"
                 android:insetBottom="0dp"
                 android:minWidth="0dp"
-                android:paddingHorizontal="10dp"
-                android:text="忽略"
-                android:textColor="@color/text_muted"
-                android:textSize="11sp" />
-        </LinearLayout>
-    </LinearLayout>
-
-    <!-- Main Chat Area / Empty Welcome State -->
-    <FrameLayout
-        android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_weight="1">
-
-        <androidx.recyclerview.widget.RecyclerView
-            android:id="@+id/rvChat"
-            android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:clipToPadding="false"
-            android:paddingHorizontal="14dp"
-            android:paddingVertical="12dp" />
-
-        <ScrollView
-            android:id="@+id/emptyStateContainer"
-            android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:fillViewport="true">
+                android:minHeight="0dp"
+                android:padding="0dp"
+                android:text="☰"
+                android:textColor="@color/text_primary"
+                android:textSize="18sp" />
 
             <LinearLayout
-                android:layout_width="match_parent"
+                android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:gravity="center"
+                android:layout_weight="1"
                 android:orientation="vertical"
-                android:padding="24dp">
-
-                <ImageView
-                    android:layout_width="64dp"
-                    android:layout_height="64dp"
-                    android:contentDescription="@string/app_name"
-                    android:src="@drawable/ic_launcher_agy" />
+                android:paddingHorizontal="8dp">
 
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="14dp"
-                    android:text="Antigravity 原生运行在你的三星手机上"
-                    android:textAlignment="center"
+                    android:text="Antigravity"
                     android:textColor="@color/text_primary"
-                    android:textSize="18sp"
+                    android:textSize="17sp"
                     android:textStyle="bold" />
 
                 <TextView
-                    android:layout_width="match_parent"
+                    android:id="@+id/tvActiveProjectChip"
+                    android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:lineSpacingExtra="3dp"
-                    android:text="内置官方 Android ARM64 (Bionic) 版 agy，在本机 CPU 上直接运行代理循环，并通过本地 MCP Server 连接 Shizuku ADB (uid=2000) 权限。"
-                    android:textAlignment="center"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="13sp" />
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:textColor="@color/accent_blue"
+                    android:textSize="11sp"
+                    android:visibility="gone" />
+            </LinearLayout>
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnNewChat"
+                style="@style/Widget.Material3.Button.TextButton"
+                android:layout_width="36dp"
+                android:layout_height="36dp"
+                android:layout_marginEnd="6dp"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:minWidth="0dp"
+                android:minHeight="0dp"
+                android:padding="0dp"
+                android:text="＋"
+                android:textColor="@color/text_secondary"
+                android:textSize="20sp" />
+
+            <TextView
+                android:id="@+id/btnUserAvatar"
+                android:layout_width="36dp"
+                android:layout_height="36dp"
+                android:background="@drawable/bg_avatar_circle"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:text="A"
+                android:textColor="@color/text_primary"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:background="@color/stroke_subtle" />
+
+        <!-- Safe Mode Recovery Banner -->
+        <LinearLayout
+            android:id="@+id/bannerSafeMode"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="#2A1419"
+            android:orientation="vertical"
+            android:paddingHorizontal="14dp"
+            android:paddingVertical="10dp"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/tvSafeModeMsg"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="检测到连续启动异常，已进入安全模式（自定义插件已暂停加载）"
+                android:textColor="@color/accent_red"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:orientation="horizontal">
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnSafeResetPlugins"
+                    style="@style/Widget.Material3.Button.OutlinedButton"
+                    android:layout_width="0dp"
+                    android:layout_height="34dp"
+                    android:layout_marginEnd="6dp"
+                    android:layout_weight="1"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:minWidth="0dp"
+                    android:paddingHorizontal="8dp"
+                    android:text="重置插件"
+                    android:textColor="@color/accent_red"
+                    android:textSize="11sp"
+                    app:strokeColor="@color/accent_red" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnSafeRollback"
+                    style="@style/Widget.Material3.Button.OutlinedButton"
+                    android:layout_width="0dp"
+                    android:layout_height="34dp"
+                    android:layout_marginEnd="6dp"
+                    android:layout_weight="1"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:minWidth="0dp"
+                    android:paddingHorizontal="8dp"
+                    android:text="回滚上一版"
+                    android:textColor="@color/accent_amber"
+                    android:textSize="11sp"
+                    app:strokeColor="@color/accent_amber" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnSafeDismiss"
+                    style="@style/Widget.Material3.Button.TonalButton"
+                    android:layout_width="0dp"
+                    android:layout_height="34dp"
+                    android:layout_weight="1"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:minWidth="0dp"
+                    android:paddingHorizontal="8dp"
+                    android:text="恢复正常"
+                    android:textColor="@color/text_primary"
+                    android:textSize="11sp"
+                    app:backgroundTint="@color/bg_surface_elevated" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- Real-Time Health Alert Banner -->
+        <LinearLayout
+            android:id="@+id/bannerHealthAlert"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="#261F10"
+            android:orientation="vertical"
+            android:paddingHorizontal="14dp"
+            android:paddingVertical="8dp"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/tvHealthAlertMsg"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:maxLines="2"
+                android:text="检测到运行时异常，可点击下方立即诊断或脱敏上报"
+                android:textColor="@color/accent_amber"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnHealthAskAgy"
+                    style="@style/Widget.Material3.Button.OutlinedButton"
+                    android:layout_width="0dp"
+                    android:layout_height="34dp"
+                    android:layout_marginEnd="6dp"
+                    android:layout_weight="1"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:minWidth="0dp"
+                    android:paddingHorizontal="8dp"
+                    android:text="让本机诊断"
+                    android:textColor="@color/accent_amber"
+                    android:textSize="11sp"
+                    app:strokeColor="@color/accent_amber" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnHealthUpload"
+                    style="@style/Widget.Material3.Button.TonalButton"
+                    android:layout_width="0dp"
+                    android:layout_height="34dp"
+                    android:layout_marginEnd="6dp"
+                    android:layout_weight="1"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:minWidth="0dp"
+                    android:paddingHorizontal="8dp"
+                    android:text="上报私有仓"
+                    android:textColor="@color/text_primary"
+                    android:textSize="11sp"
+                    app:backgroundTint="@color/bg_surface_elevated" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnHealthDismiss"
+                    style="@style/Widget.Material3.Button.TextButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="34dp"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:minWidth="0dp"
+                    android:paddingHorizontal="10dp"
+                    android:text="忽略"
+                    android:textColor="@color/text_muted"
+                    android:textSize="11sp" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- Main Chat Area / Clean Welcome Empty State -->
+        <FrameLayout
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1">
+
+            <androidx.recyclerview.widget.RecyclerView
+                android:id="@+id/rvChat"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:clipToPadding="false"
+                android:paddingHorizontal="14dp"
+                android:paddingVertical="12dp" />
+
+            <ScrollView
+                android:id="@+id/emptyStateContainer"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:fillViewport="true">
 
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="18dp"
                     android:gravity="center"
-                    android:orientation="horizontal">
+                    android:orientation="vertical"
+                    android:padding="24dp">
 
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnQuickAuthorizeShizuku"
-                        style="@style/Widget.Material3.Button.OutlinedButton"
+                    <ImageView
+                        android:layout_width="56dp"
+                        android:layout_height="56dp"
+                        android:contentDescription="@string/app_name"
+                        android:src="@drawable/ic_launcher_agy" />
+
+                    <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:layout_marginEnd="8dp"
-                        android:text="授权 Shizuku"
-                        android:textColor="@color/accent_amber"
-                        app:strokeColor="@color/accent_amber" />
+                        android:layout_marginTop="16dp"
+                        android:text="今天想做什么？"
+                        android:textAlignment="center"
+                        android:textColor="@color/text_primary"
+                        android:textSize="20sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:text="在你的三星手机本地运行 Antigravity"
+                        android:textAlignment="center"
+                        android:textColor="@color/text_muted"
+                        android:textSize="13sp" />
 
                     <com.google.android.material.button.MaterialButton
                         android:id="@+id/btnQuickLogin"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="登录账号 / API Key"
+                        android:layout_marginTop="18dp"
+                        android:text="登录 Google 账号 / API Key"
+                        android:visibility="gone"
                         app:backgroundTint="@color/accent_blue" />
-                </LinearLayout>
 
-                <TextView
+                    <com.google.android.material.chip.ChipGroup
+                        android:id="@+id/chipGroupQuickPrompts"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="24dp"
+                        app:chipSpacingHorizontal="8dp"
+                        app:chipSpacingVertical="6dp" />
+                </LinearLayout>
+            </ScrollView>
+        </FrameLayout>
+
+        <!-- Request Review Approval Card -->
+        <LinearLayout
+            android:id="@+id/panelApproval"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginHorizontal="12dp"
+            android:layout_marginTop="6dp"
+            android:layout_marginBottom="4dp"
+            android:background="@drawable/bg_assistant_bubble"
+            android:orientation="vertical"
+            android:padding="12dp"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/tvApprovalTitle"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="待确认工具调用"
+                android:textColor="@color/accent_amber"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tvApprovalDetail"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:background="@drawable/bg_tool_card"
+                android:fontFamily="monospace"
+                android:lineSpacingExtra="2dp"
+                android:maxLines="6"
+                android:padding="8dp"
+                android:scrollbars="vertical"
+                android:textColor="@color/text_secondary"
+                android:textSize="11sp" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:gravity="end"
+                android:orientation="horizontal">
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnApprovalDeny"
+                    style="@style/Widget.Material3.Button.OutlinedButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="38dp"
+                    android:layout_marginEnd="8dp"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:text="拒绝"
+                    android:textColor="@color/accent_red"
+                    android:textSize="12sp"
+                    app:strokeColor="@color/accent_red" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnApprovalAllow"
+                    android:layout_width="wrap_content"
+                    android:layout_height="38dp"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:text="允许执行"
+                    android:textColor="@color/bg_canvas"
+                    android:textSize="12sp"
+                    app:backgroundTint="@color/accent_mint" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- Bottom Composer Area -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="@color/bg_canvas"
+            android:orientation="vertical"
+            android:paddingTop="4dp"
+            android:paddingBottom="10dp">
+
+            <!-- Per-Chat Controls Bar: Model / Effort / Mode -->
+            <HorizontalScrollView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:clipToPadding="false"
+                android:paddingHorizontal="14dp"
+                android:paddingBottom="6dp"
+                android:scrollbars="none">
+
+                <LinearLayout
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="22dp"
-                    android:text="快捷指令（点击直接发给手机上的 Antigravity）"
-                    android:textColor="@color/text_muted"
-                    android:textSize="12sp" />
+                    android:orientation="horizontal">
 
-                <com.google.android.material.chip.ChipGroup
-                    android:id="@+id/chipGroupQuickPrompts"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="10dp"
-                    app:chipSpacingHorizontal="8dp"
-                    app:chipSpacingVertical="6dp" />
-            </LinearLayout>
-        </ScrollView>
-    </FrameLayout>
+                    <TextView
+                        android:id="@+id/chipModel"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginEnd="8dp"
+                        android:background="@drawable/bg_chip_composer"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:paddingHorizontal="10dp"
+                        android:paddingVertical="5dp"
+                        android:text="✦ 自动默认 ▾"
+                        android:textColor="@color/text_primary"
+                        android:textSize="12sp" />
 
-    <!-- Request Review Approval Card -->
-    <LinearLayout
-        android:id="@+id/panelApproval"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginHorizontal="12dp"
-        android:layout_marginTop="6dp"
-        android:layout_marginBottom="4dp"
-        android:background="@drawable/bg_assistant_bubble"
-        android:orientation="vertical"
-        android:padding="12dp"
-        android:visibility="gone">
+                    <TextView
+                        android:id="@+id/chipEffort"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginEnd="8dp"
+                        android:background="@drawable/bg_chip_composer"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:paddingHorizontal="10dp"
+                        android:paddingVertical="5dp"
+                        android:text="推理: 默认 ▾"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="12sp" />
 
-        <TextView
-            android:id="@+id/tvApprovalTitle"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="待确认工具调用"
-            android:textColor="@color/accent_amber"
-            android:textSize="13sp"
-            android:textStyle="bold" />
+                    <TextView
+                        android:id="@+id/chipMode"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:background="@drawable/bg_chip_composer"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:paddingHorizontal="10dp"
+                        android:paddingVertical="5dp"
+                        android:text="🛡 Review"
+                        android:textColor="@color/accent_mint"
+                        android:textSize="12sp" />
+                </LinearLayout>
+            </HorizontalScrollView>
 
-        <TextView
-            android:id="@+id/tvApprovalDetail"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:background="@drawable/bg_tool_card"
-            android:fontFamily="monospace"
-            android:lineSpacingExtra="2dp"
-            android:maxLines="6"
-            android:padding="8dp"
-            android:scrollbars="vertical"
-            android:textColor="@color/text_secondary"
-            android:textSize="11sp" />
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
-            android:gravity="end"
-            android:orientation="horizontal">
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnApprovalDeny"
-                style="@style/Widget.Material3.Button.OutlinedButton"
-                android:layout_width="wrap_content"
-                android:layout_height="38dp"
-                android:layout_marginEnd="8dp"
-                android:insetTop="0dp"
-                android:insetBottom="0dp"
-                android:text="拒绝"
-                android:textColor="@color/accent_red"
-                android:textSize="12sp"
-                app:strokeColor="@color/accent_red" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnApprovalAllow"
-                android:layout_width="wrap_content"
-                android:layout_height="38dp"
-                android:insetTop="0dp"
-                android:insetBottom="0dp"
-                android:text="允许执行"
-                android:textColor="@color/bg_canvas"
-                android:textSize="12sp"
-                app:backgroundTint="@color/accent_mint" />
-        </LinearLayout>
-    </LinearLayout>
-
-    <!-- Bottom Composer -->
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:background="@color/bg_canvas"
-        android:paddingHorizontal="12dp"
-        android:paddingTop="6dp"
-        android:paddingBottom="10dp">
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:background="@drawable/bg_composer"
-            android:gravity="bottom"
-            android:orientation="horizontal"
-            android:paddingHorizontal="12dp"
-            android:paddingVertical="6dp">
-
-            <EditText
-                android:id="@+id/etPrompt"
-                android:layout_width="0dp"
+            <!-- Rounded Composer Box -->
+            <LinearLayout
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:background="@android:color/transparent"
-                android:hint="给三星手机上的 Antigravity 下达任务…"
-                android:inputType="textMultiLine|textCapSentences"
-                android:maxLines="5"
-                android:minHeight="40dp"
-                android:paddingVertical="8dp"
-                android:textColor="@color/text_primary"
-                android:textColorHint="@color/text_muted"
-                android:textSize="14sp" />
+                android:layout_marginHorizontal="12dp"
+                android:background="@drawable/bg_composer"
+                android:gravity="bottom"
+                android:orientation="horizontal"
+                android:paddingHorizontal="12dp"
+                android:paddingVertical="6dp">
 
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnSendOrStop"
-                android:layout_width="wrap_content"
-                android:layout_height="40dp"
-                android:layout_marginStart="8dp"
-                android:insetTop="0dp"
-                android:insetBottom="0dp"
-                android:minWidth="64dp"
-                android:paddingHorizontal="14dp"
-                android:text="发送"
-                android:textSize="13sp"
-                app:backgroundTint="@color/accent_blue"
-                app:cornerRadius="16dp" />
+                <EditText
+                    android:id="@+id/etPrompt"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:background="@android:color/transparent"
+                    android:hint="向 Antigravity 发送消息…"
+                    android:inputType="textMultiLine|textCapSentences"
+                    android:maxLines="5"
+                    android:minHeight="40dp"
+                    android:paddingVertical="8dp"
+                    android:textColor="@color/text_primary"
+                    android:textColorHint="@color/text_muted"
+                    android:textSize="14sp" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnSendOrStop"
+                    android:layout_width="wrap_content"
+                    android:layout_height="40dp"
+                    android:layout_marginStart="8dp"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:minWidth="64dp"
+                    android:paddingHorizontal="14dp"
+                    android:text="发送"
+                    android:textSize="13sp"
+                    app:backgroundTint="@color/accent_blue"
+                    app:cornerRadius="16dp" />
+            </LinearLayout>
         </LinearLayout>
     </LinearLayout>
-    </LinearLayout>
 
-    <!-- Left Navigation Drawer: Projects & Conversations -->
+    <!-- Clean Left Navigation Drawer -->
     <LinearLayout
         android:id="@+id/navDrawerContainer"
-        android:layout_width="312dp"
+        android:layout_width="300dp"
         android:layout_height="match_parent"
         android:layout_gravity="start"
         android:background="@color/bg_surface"
@@ -594,110 +522,34 @@
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:text="Projects &amp; 对话"
+                android:text="历史对话"
                 android:textColor="@color/text_primary"
-                android:textSize="16sp"
+                android:textSize="17sp"
                 android:textStyle="bold" />
 
             <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnDrawerRemoteHub"
+                android:id="@+id/btnDrawerNewChat"
                 style="@style/Widget.Material3.Button.TonalButton"
                 android:layout_width="wrap_content"
                 android:layout_height="34dp"
                 android:insetTop="0dp"
                 android:insetBottom="0dp"
                 android:minWidth="0dp"
-                android:paddingHorizontal="10dp"
-                android:text="🌐 Remote Hub"
+                android:paddingHorizontal="12dp"
+                android:text="+ 新对话"
                 android:textColor="@color/text_primary"
-                android:textSize="11sp"
+                android:textSize="12sp"
                 app:backgroundTint="@color/bg_surface_elevated" />
         </LinearLayout>
 
-        <!-- Target Mode Row -->
+        <!-- Search + Sync Row -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:gravity="center_vertical"
             android:orientation="horizontal"
             android:paddingHorizontal="14dp"
             android:paddingBottom="8dp">
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnDrawerTargetLocal"
-                android:layout_width="0dp"
-                android:layout_height="36dp"
-                android:layout_marginEnd="6dp"
-                android:layout_weight="1"
-                android:insetTop="0dp"
-                android:insetBottom="0dp"
-                android:minWidth="0dp"
-                android:paddingHorizontal="8dp"
-                android:text="📱 本机三星"
-                android:textColor="@color/bg_canvas"
-                android:textSize="12sp"
-                app:backgroundTint="@color/accent_blue" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnDrawerTargetRemote"
-                style="@style/Widget.Material3.Button.OutlinedButton"
-                android:layout_width="0dp"
-                android:layout_height="36dp"
-                android:layout_weight="1"
-                android:insetTop="0dp"
-                android:insetBottom="0dp"
-                android:minWidth="0dp"
-                android:paddingHorizontal="8dp"
-                android:text="☁️ Remote Agent"
-                android:textColor="@color/text_primary"
-                android:textSize="12sp"
-                app:strokeColor="@color/stroke_subtle" />
-        </LinearLayout>
-
-        <!-- Active Project Bar -->
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginHorizontal="14dp"
-            android:layout_marginBottom="8dp"
-            android:background="@drawable/bg_tool_card"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:paddingHorizontal="10dp"
-            android:paddingVertical="6dp">
-
-            <TextView
-                android:id="@+id/tvDrawerActiveProject"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:ellipsize="end"
-                android:maxLines="1"
-                android:text="当前项目：默认项目"
-                android:textColor="@color/text_primary"
-                android:textSize="12sp" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnDrawerPickProject"
-                style="@style/Widget.Material3.Button.TextButton"
-                android:layout_width="wrap_content"
-                android:layout_height="32dp"
-                android:insetTop="0dp"
-                android:insetBottom="0dp"
-                android:minWidth="0dp"
-                android:paddingHorizontal="8dp"
-                android:text="切换/新建"
-                android:textColor="@color/accent_blue"
-                android:textSize="11sp" />
-        </LinearLayout>
-
-        <!-- Action Row: Search + Sync + New Chat -->
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:paddingHorizontal="14dp"
-            android:paddingBottom="10dp">
 
             <EditText
                 android:id="@+id/etSearchSessions"
@@ -720,45 +572,52 @@
                 style="@style/Widget.Material3.Button.OutlinedButton"
                 android:layout_width="wrap_content"
                 android:layout_height="36dp"
-                android:layout_marginEnd="6dp"
-                android:insetTop="0dp"
-                android:insetBottom="0dp"
-                android:minWidth="0dp"
-                android:paddingHorizontal="8dp"
-                android:text="同步"
-                android:textColor="@color/text_primary"
-                android:textSize="11sp"
-                app:strokeColor="@color/stroke_subtle" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnDrawerNewChat"
-                android:layout_width="wrap_content"
-                android:layout_height="36dp"
                 android:insetTop="0dp"
                 android:insetBottom="0dp"
                 android:minWidth="0dp"
                 android:paddingHorizontal="10dp"
-                android:text="+ 新对话"
-                android:textColor="@color/bg_canvas"
+                android:text="同步"
+                android:textColor="@color/text_primary"
                 android:textSize="11sp"
-                app:backgroundTint="@color/accent_mint" />
+                app:strokeColor="@color/stroke_subtle" />
         </LinearLayout>
 
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/btnDrawerResumeById"
-            style="@style/Widget.Material3.Button.OutlinedButton"
+        <!-- Active Project Bar -->
+        <LinearLayout
             android:layout_width="match_parent"
-            android:layout_height="34dp"
+            android:layout_height="wrap_content"
             android:layout_marginHorizontal="14dp"
             android:layout_marginBottom="10dp"
-            android:insetTop="0dp"
-            android:insetBottom="0dp"
-            android:minWidth="0dp"
+            android:background="@drawable/bg_tool_card"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
             android:paddingHorizontal="10dp"
-            android:text="按 ID 接入云端会话"
-            android:textColor="@color/accent_blue"
-            android:textSize="11sp"
-            app:strokeColor="@color/stroke_subtle" />
+            android:paddingVertical="6dp">
+
+            <TextView
+                android:id="@+id/tvDrawerActiveProject"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="项目：默认项目"
+                android:textColor="@color/text_primary"
+                android:textSize="12sp" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnDrawerPickProject"
+                style="@style/Widget.Material3.Button.TextButton"
+                android:layout_width="wrap_content"
+                android:layout_height="30dp"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:minWidth="0dp"
+                android:paddingHorizontal="8dp"
+                android:text="切换"
+                android:textColor="@color/accent_blue"
+                android:textSize="11sp" />
+        </LinearLayout>
 
         <View
             android:layout_width="match_parent"
@@ -770,7 +629,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:padding="20dp"
-            android:text="暂无本机历史对话。\n本列表显示本机与已接入会话；查看账号全部云端 Projects &amp; 历史请点上方「🌐 Remote Hub」或「按 ID 接入云端会话」。"
+            android:text="暂无本机对话\n开始聊天后自动保存，或点击下方打开云端 Remote Hub"
             android:textAlignment="center"
             android:textColor="@color/text_muted"
             android:textSize="12sp"
@@ -784,5 +643,47 @@
             android:clipToPadding="false"
             android:paddingHorizontal="12dp"
             android:paddingVertical="8dp" />
+
+        <!-- Bottom Pinned Footer -->
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:background="@color/stroke_subtle" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:paddingHorizontal="12dp"
+            android:paddingVertical="8dp">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnDrawerMiniApps"
+                style="@style/Widget.Material3.Button.OutlinedButton"
+                android:layout_width="match_parent"
+                android:layout_height="38dp"
+                android:layout_marginBottom="6dp"
+                android:gravity="start|center_vertical"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:paddingHorizontal="12dp"
+                android:text="🧩 扩展面板 (0)"
+                android:textColor="@color/text_primary"
+                android:textSize="12sp"
+                app:strokeColor="@color/stroke_subtle" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnDrawerRemoteHub"
+                style="@style/Widget.Material3.Button.TextButton"
+                android:layout_width="match_parent"
+                android:layout_height="38dp"
+                android:gravity="start|center_vertical"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:paddingHorizontal="12dp"
+                android:text="🌐 云端 Remote Hub"
+                android:textColor="@color/accent_blue"
+                android:textSize="12sp" />
+        </LinearLayout>
     </LinearLayout>
 </androidx.drawerlayout.widget.DrawerLayout>
