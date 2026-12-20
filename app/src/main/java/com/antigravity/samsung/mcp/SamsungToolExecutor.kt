@@ -165,9 +165,28 @@ class SamsungToolExecutor(
                     "description" to prop("string", "Custom tool description (for upsert_tool)"),
                     "runner" to prop("string", "Execution runner for upsert_tool: local or shizuku", enumValues = listOf("local", "shizuku")),
                     "command_template" to prop("string", "Shell command template with unquoted {{argName}} placeholders (auto shell-quoted)"),
-                    "args" to arrayProp("Optional array of {name, description, required} argument definitions for upsert_tool"),
+                    "args" to arrayProp(
+                        description = "Optional array of {name, description, required} argument definitions for upsert_tool",
+                        items = schema(
+                            props = mapOf(
+                                "name" to prop("string", "Argument identifier (^[a-zA-Z][a-zA-Z0-9_]{0,31}$)"),
+                                "description" to prop("string", "Human-readable description of the argument"),
+                                "required" to prop("boolean", "Whether this argument is required (default true)")
+                            ),
+                            required = listOf("name")
+                        )
+                    ),
                     "timeout_seconds" to prop("integer", "Timeout in seconds (1-180, default 30) for upsert_tool"),
-                    "prompts" to arrayProp("Array of {label, prompt} objects for set_quick_prompts (max 12)"),
+                    "prompts" to arrayProp(
+                        description = "Array of {label, prompt} objects for set_quick_prompts (max 12)",
+                        items = schema(
+                            props = mapOf(
+                                "label" to prop("string", "Short chip label (1-48 chars)"),
+                                "prompt" to prop("string", "Prompt text sent when chip is tapped (1-2000 chars)")
+                            ),
+                            required = listOf("label", "prompt")
+                        )
+                    ),
                     "slug" to prop("string", "Mini-App slug (^[a-z0-9][a-z0-9_-]{0,31}$)"),
                     "title" to prop("string", "Mini-App display title (for write_miniapp)"),
                     "html" to prop("string", "Self-contained HTML content (max 512KB, for write_miniapp)"),
@@ -1145,10 +1164,11 @@ class SamsungToolExecutor(
         return obj
     }
 
-    private fun arrayProp(description: String): JSONObject =
+    private fun arrayProp(description: String, items: JSONObject): JSONObject =
         JSONObject()
             .put("type", "array")
             .put("description", description)
+            .put("items", items)
 
     companion object {
         private const val CUSTOM_TOOL_PREFIX = "custom_"

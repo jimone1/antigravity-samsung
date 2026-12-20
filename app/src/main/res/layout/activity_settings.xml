@@ -755,7 +755,7 @@
                         android:layout_height="wrap_content"
                         android:layout_marginEnd="6dp"
                         android:layout_weight="1"
-                        android:text="检测 libagy"
+                        android:text="端到端自检"
                         android:textColor="@color/text_primary"
                         android:textSize="12sp"
                         app:strokeColor="@color/stroke_subtle" />

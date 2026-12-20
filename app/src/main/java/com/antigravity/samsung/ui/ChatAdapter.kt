@@ -90,7 +90,8 @@ class ChatAdapter : ListAdapter<ChatItem, RecyclerView.ViewHolder>(DiffCallback)
         fun bind(item: ChatItem.ToolCard) {
             val ctx = b.root.context
             val isRunning = item.state.equals("ACTIVE", ignoreCase = true)
-            val hasErr = !item.errorMessage.isNullOrBlank()
+            val hasErr = !item.errorMessage.isNullOrBlank() ||
+                item.state.equals("ERROR", ignoreCase = true)
             val isExpanded = item.id in expandedIds
 
             b.tvToolStatusDot.setTextColor(
@@ -115,7 +116,8 @@ class ChatAdapter : ListAdapter<ChatItem, RecyclerView.ViewHolder>(DiffCallback)
             b.tvToolTitle.text = "${item.toolName} · $stateTag$durSuffix"
 
             val preview = when {
-                hasErr -> item.errorMessage!!
+                hasErr -> item.errorMessage?.takeIf { it.isNotBlank() }
+                    ?: item.output.replace("\n", " ").take(140).ifBlank { "工具执行失败" }
                 item.parametersJson.isNotBlank() -> item.parametersJson.replace("\n", " ").take(140)
                 item.output.isNotBlank() -> item.output.replace("\n", " ").take(140)
                 else -> "等待工具输出…"

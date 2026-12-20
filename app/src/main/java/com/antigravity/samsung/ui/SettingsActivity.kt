@@ -386,11 +386,35 @@ class SettingsActivity : AppCompatActivity() {
         }
 
         binding.btnProbeBinary.setOnClickListener {
+            if (!binding.btnProbeBinary.isEnabled) return@setOnClickListener
             lifecycleScope.launch {
-                val out = AgyRuntimeManager.probeVersion()
-                if (!isFinishing && !isDestroyed) {
-                    Toast.makeText(this@SettingsActivity, "libagy.so: $out", Toast.LENGTH_LONG).show()
+                binding.btnProbeBinary.isEnabled = false
+                binding.btnProbeBinary.text = "自检中…"
+                val summary = try {
+                    AgyRuntimeManager.runOnDeviceSmokeTest()
+                } finally {
+                    if (!isDestroyed) {
+                        binding.btnProbeBinary.isEnabled = true
+                        binding.btnProbeBinary.text = "端到端自检"
+                    }
                 }
+                if (isFinishing || isDestroyed) return@launch
+                MaterialAlertDialogBuilder(this@SettingsActivity)
+                    .setTitle("本机端到端自检结果")
+                    .setMessage(summary)
+                    .setNegativeButton("关闭", null)
+                    .setPositiveButton("复制结果") { _, _ ->
+                        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        val clip = ClipData.newPlainText("Antigravity Smoke Test", summary)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            clip.description.extras = PersistableBundle().apply {
+                                putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                            }
+                        }
+                        cm.setPrimaryClip(clip)
+                        Toast.makeText(this@SettingsActivity, "已复制自检结果", Toast.LENGTH_SHORT).show()
+                    }
+                    .show()
             }
         }
 

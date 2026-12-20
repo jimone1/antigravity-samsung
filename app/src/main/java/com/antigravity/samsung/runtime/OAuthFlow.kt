@@ -84,6 +84,7 @@ class OAuthFlow {
                     while (true) {
                         val line = reader.readLine() ?: break
                         if (oauthProcess !== started) break
+                        if (LogRedactor.isBenignAndroidInitLine(line)) continue
                         val sanitized = sanitizeLogLine(line)
                         if (sanitized.isNotEmpty()) {
                             DiagnosticLog.log("OAuth", sanitized)
@@ -98,9 +99,10 @@ class OAuthFlow {
                         } else if (
                             _state.value is OAuthLoginState.Verifying &&
                             lastUrl != null &&
-                            line.isNotBlank()
+                            line.isNotBlank() &&
+                            !isFatalErrorLine(line)
                         ) {
-                            // If CLI re-prompts or prints an error after code submission, unlock UI for retry.
+                            // If CLI re-prompts after code submission (not a fatal glog/token-exchange error), unlock UI for retry.
                             _state.value = OAuthLoginState.WaitingForCode(authUrl = lastUrl)
                         }
                     }
@@ -123,9 +125,9 @@ class OAuthFlow {
                     _state.value = OAuthLoginState.Success("Google Antigravity 账号登录成功！")
                     onSignedIn()
                 } else {
-                    val fullText = logSb.toString().trim()
+                    val redactedText = LogRedactor.redact(LogRedactor.stripBenignNoise(logSb.toString())).trim()
                     _state.value = OAuthLoginState.Failed(
-                        "登录未完成 (exit=$exit):\n${fullText.takeLast(600)}"
+                        "登录未完成 (exit=$exit):\n${redactedText.takeLast(600)}"
                     )
                 }
             } catch (ce: CancellationException) {
@@ -134,8 +136,9 @@ class OAuthFlow {
             } catch (t: Throwable) {
                 val isCurrent = cleanupProcessIfOwned(proc, stdin, thisJob)
                 if (isCurrent) {
-                    DiagnosticLog.log("OAuth", "Error: ${t.message}")
-                    _state.value = OAuthLoginState.Failed("启动登录失败: ${t.message}")
+                    val safeMsg = LogRedactor.redact(t.message.orEmpty())
+                    DiagnosticLog.log("OAuth", "Error: $safeMsg")
+                    _state.value = OAuthLoginState.Failed("启动登录失败: $safeMsg")
                 }
             }
         }
@@ -164,7 +167,7 @@ class OAuthFlow {
             } catch (t: Throwable) {
                 val isCurrent = synchronized(lock) { oauthProcess === proc }
                 if (isCurrent) {
-                    _state.value = OAuthLoginState.Failed("提交授权码失败: ${t.message}")
+                    _state.value = OAuthLoginState.Failed("提交授权码失败: ${LogRedactor.redact(t.message.orEmpty())}")
                 }
             }
         }
@@ -215,6 +218,15 @@ class OAuthFlow {
         return isCurrent
     }
 
+    private fun isFatalErrorLine(line: String): Boolean {
+        val trimmed = line.trim()
+        if (trimmed.isEmpty()) return false
+        return GLOG_ERROR_REGEX.containsMatchIn(trimmed) ||
+            trimmed.startsWith("Error:", ignoreCase = true) ||
+            trimmed.contains("token exchange failed", ignoreCase = true) ||
+            trimmed.contains("invalid_grant", ignoreCase = true)
+    }
+
     private fun sanitizeLogLine(line: String): String {
         val trimmed = line.trim()
         if (trimmed.isEmpty()) return ""
@@ -222,6 +234,10 @@ class OAuthFlow {
         if (url != null) {
             return "OAuth URL received (${url.substringBefore('?')})"
         }
-        return trimmed.take(160)
+        return LogRedactor.redact(trimmed).take(160)
+    }
+
+    companion object {
+        private val GLOG_ERROR_REGEX = Regex("""^[EWF]\d{4}\s+""")
     }
 }

@@ -306,7 +306,13 @@ class MainActivity : AppCompatActivity() {
 
         val items = options.map { opt ->
             val selected = opt.id.equals(activeId, ignoreCase = true)
-            if (selected) "✓ ${opt.label}" else opt.label
+            val effortHint = if (opt.id.isNotBlank() && opt.supportedEfforts.isNotEmpty()) {
+                " (${opt.supportedEfforts.joinToString("/")})"
+            } else {
+                ""
+            }
+            val display = "${opt.label}$effortHint"
+            if (selected) "✓ $display" else display
         }.toMutableList()
         items.add("+ 自定义模型 ID…")
 
@@ -367,10 +373,21 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showEffortPickerDialog() {
-        val options = ModelListParser.EFFORT_OPTIONS
-        val activeEffort = AgyRuntimeManager.currentEffort.value.trim()
+        val modelId = AgyRuntimeManager.currentModel.value
+        val modelOptions = AgyRuntimeManager.availableModels.value
+        val allowed = ModelListParser.allowedEffortsForModel(modelId, modelOptions)
+        if (allowed.size <= 1) {
+            Toast.makeText(this, "当前模型已内置固定推理深度，无需单独选择", Toast.LENGTH_SHORT).show()
+            return
+        }
 
-        val items = options.map { opt ->
+        val activeEffort = ModelListParser.coerceEffortForModel(
+            modelId,
+            AgyRuntimeManager.currentEffort.value,
+            modelOptions
+        )
+
+        val items = allowed.map { opt ->
             val selected = opt.id.equals(activeEffort, ignoreCase = true)
             if (selected) "✓ ${opt.label}" else opt.label
         }.toTypedArray()
@@ -378,7 +395,7 @@ class MainActivity : AppCompatActivity() {
         MaterialAlertDialogBuilder(this)
             .setTitle("选择推理深度")
             .setItems(items) { _, which ->
-                val chosen = options[which]
+                val chosen = allowed[which]
                 AgyRuntimeManager.setConversationEffort(chosen.id)
                 Toast.makeText(this, "推理深度：${chosen.label}", Toast.LENGTH_SHORT).show()
             }
@@ -824,8 +841,30 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 launch {
-                    AgyRuntimeManager.currentEffort.collect { effort ->
-                        binding.chipEffort.text = "推理: ${ModelListParser.displayLabelForEffort(effort)} ▾"
+                    combine(
+                        AgyRuntimeManager.currentModel,
+                        AgyRuntimeManager.currentEffort,
+                        AgyRuntimeManager.availableModels
+                    ) { modelId, effort, options ->
+                        Triple(modelId, effort, options)
+                    }.collect { (modelId, effort, options) ->
+                        if (ModelListParser.hasEmbeddedEffortSuffix(modelId)) {
+                            binding.chipEffort.text = "推理: 内置"
+                            binding.chipEffort.setTextColor(
+                                ContextCompat.getColor(this@MainActivity, R.color.text_muted)
+                            )
+                        } else {
+                            val effective = ModelListParser.coerceEffortForModel(
+                                modelId,
+                                effort,
+                                options
+                            )
+                            binding.chipEffort.text =
+                                "推理: ${ModelListParser.displayLabelForEffort(effective)} ▾"
+                            binding.chipEffort.setTextColor(
+                                ContextCompat.getColor(this@MainActivity, R.color.text_secondary)
+                            )
+                        }
                     }
                 }
 

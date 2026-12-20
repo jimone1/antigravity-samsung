@@ -7,6 +7,7 @@ import com.antigravity.samsung.mcp.McpProtocolHandler
 import com.antigravity.samsung.mcp.SamsungMcpServer
 import com.antigravity.samsung.mcp.SamsungToolExecutor
 import com.antigravity.samsung.shizuku.ShizukuBridge
+import com.antigravity.samsung.shizuku.ShizukuState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -28,6 +29,8 @@ import java.io.BufferedWriter
 import java.io.File
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.Executors
@@ -39,7 +42,6 @@ object AgyRuntimeManager {
     private val SENSITIVE_BEARER_REGEX = Regex("""(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+""")
     private val SENSITIVE_KV_REGEX = Regex("""(?i)\b(token|code|secret|password|key|pairing[_-]?code)\s*[:=]\s*\S+""")
     private val EMAIL_REGEX = Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}")
-    private val VALID_EFFORTS = setOf("", "low", "medium", "high", "xhigh")
 
     private val exceptionHandler = CoroutineExceptionHandler { _, throwable ->
         DiagnosticLog.log(
@@ -186,9 +188,13 @@ object AgyRuntimeManager {
             }
             HealthMonitor.onHighSeverityEvent = autoReportHandler
             _activeProject.value = prefs.activeProject
-            _currentModel.value = prefs.modelOverride.trim().takeIf { ModelListParser.isValidModelId(it) }.orEmpty()
-            _currentEffort.value = prefs.reasoningEffort.trim().lowercase(Locale.US)
-                .takeIf { it in VALID_EFFORTS }.orEmpty()
+            val initialModel = prefs.modelOverride.trim().takeIf { ModelListParser.isValidModelId(it) }.orEmpty()
+            _currentModel.value = initialModel
+            _currentEffort.value = ModelListParser.coerceEffortForModel(
+                modelId = initialModel,
+                effort = prefs.reasoningEffort.trim().lowercase(Locale.US),
+                options = _availableModels.value
+            )
             // Always start in REQUEST_REVIEW on cold start; Turbo Mode is memory-only for the current session.
             _executionMode.value = ExecutionMode.REQUEST_REVIEW
             ShizukuBridge.init(appContext)
@@ -278,6 +284,26 @@ object AgyRuntimeManager {
                 if (res.exitCode == 0 && res.stdout.isNotBlank()) {
                     val parsed = ModelListParser.parseCliModels(res.stdout)
                     _availableModels.value = parsed
+                    val coercedEffort = ModelListParser.coerceEffortForModel(
+                        modelId = _currentModel.value,
+                        effort = _currentEffort.value,
+                        options = parsed
+                    )
+                    if (coercedEffort != _currentEffort.value) {
+                        _currentEffort.value = coercedEffort
+                        prefs.reasoningEffort = coercedEffort
+                        val convId = _conversationId.value
+                        if (!convId.isNullOrBlank()) {
+                            val modelSnap = _currentModel.value
+                            scope.launch(sessionIoDispatcher) {
+                                sessionStore.updateSessionConfig(convId, modelSnap, coercedEffort)
+                            }
+                        }
+                        DiagnosticLog.log(
+                            "Models",
+                            "Auto-coerced effort to '${coercedEffort.ifBlank { "(default)" }}' for '${_currentModel.value.ifBlank { "(default)" }}'"
+                        )
+                    }
                     DiagnosticLog.log("Models", "Loaded ${parsed.size} model options from CLI")
                 }
             } catch (ce: CancellationException) {
@@ -291,37 +317,54 @@ object AgyRuntimeManager {
     fun setConversationModel(modelId: String) {
         val trimmed = modelId.trim()
         if (!ModelListParser.isValidModelId(trimmed)) return
-        val unchanged = _currentModel.value == trimmed && prefs.modelOverride == trimmed
+        val coercedEffort = ModelListParser.coerceEffortForModel(
+            modelId = trimmed,
+            effort = _currentEffort.value,
+            options = _availableModels.value
+        )
+        val unchanged = _currentModel.value == trimmed &&
+            _currentEffort.value == coercedEffort &&
+            prefs.modelOverride == trimmed &&
+            prefs.reasoningEffort == coercedEffort
         _currentModel.value = trimmed
+        _currentEffort.value = coercedEffort
         prefs.modelOverride = trimmed
+        prefs.reasoningEffort = coercedEffort
         val convId = _conversationId.value
         if (!convId.isNullOrBlank()) {
-            val effortSnap = _currentEffort.value
             scope.launch(sessionIoDispatcher) {
-                sessionStore.updateSessionConfig(convId, trimmed, effortSnap)
+                sessionStore.updateSessionConfig(convId, trimmed, coercedEffort)
             }
         }
         if (!unchanged) {
-            DiagnosticLog.log("Runtime", "Conversation model -> ${trimmed.ifBlank { "(default)" }}")
+            DiagnosticLog.log(
+                "Runtime",
+                "Conversation model -> ${trimmed.ifBlank { "(default)" }} (effort=${coercedEffort.ifBlank { "default" }})"
+            )
             scheduleOrRecycleWarmProcess("model change")
         }
     }
 
     fun setConversationEffort(effort: String) {
         val trimmed = effort.trim().lowercase(Locale.US)
-        if (trimmed !in VALID_EFFORTS) return
-        val unchanged = _currentEffort.value == trimmed && prefs.reasoningEffort == trimmed
-        _currentEffort.value = trimmed
-        prefs.reasoningEffort = trimmed
+        if (trimmed !in ModelListParser.VALID_EFFORTS) return
+        val coerced = ModelListParser.coerceEffortForModel(
+            modelId = _currentModel.value,
+            effort = trimmed,
+            options = _availableModels.value
+        )
+        val unchanged = _currentEffort.value == coerced && prefs.reasoningEffort == coerced
+        _currentEffort.value = coerced
+        prefs.reasoningEffort = coerced
         val convId = _conversationId.value
         if (!convId.isNullOrBlank()) {
             val modelSnap = _currentModel.value
             scope.launch(sessionIoDispatcher) {
-                sessionStore.updateSessionConfig(convId, modelSnap, trimmed)
+                sessionStore.updateSessionConfig(convId, modelSnap, coerced)
             }
         }
         if (!unchanged) {
-            DiagnosticLog.log("Runtime", "Conversation effort -> ${trimmed.ifBlank { "(default)" }}")
+            DiagnosticLog.log("Runtime", "Conversation effort -> ${coerced.ifBlank { "(default)" }}")
             scheduleOrRecycleWarmProcess("effort change")
         }
     }
@@ -349,7 +392,11 @@ object AgyRuntimeManager {
     fun openConversation(record: SessionRecord) {
         if (!SessionStore.isValidSessionId(record.id)) return
         val safeModel = record.model.trim().takeIf { ModelListParser.isValidModelId(it) }.orEmpty()
-        val safeEffort = record.effort.trim().lowercase(Locale.US).takeIf { it in VALID_EFFORTS }.orEmpty()
+        val safeEffort = ModelListParser.coerceEffortForModel(
+            modelId = safeModel,
+            effort = record.effort.trim().lowercase(Locale.US),
+            options = _availableModels.value
+        )
         if (
             _conversationId.value == record.id &&
             _activeProject.value == record.project &&
@@ -404,56 +451,28 @@ object AgyRuntimeManager {
             try {
                 val bin = agyBinaryFile()
                 if (!bin.exists()) return@launch
-                val cwd = writableWorkspaceDir()
-                val env = buildEnvironment()
-                val jsonRes = AgyCli.runAgy(
+                val res = AgyCli.runAgy(
                     binary = bin,
-                    args = listOf("conversations", "list", "--json"),
-                    cwd = cwd,
-                    env = env,
+                    args = listOf("conversations", "list", "--limit", "0"),
+                    cwd = writableWorkspaceDir(),
+                    env = buildEnvironment(),
                     timeoutSeconds = 15
                 )
-                val trimmedJson = jsonRes.stdout.trim()
-                var parsed = if (jsonRes.exitCode == 0 && trimmedJson.isNotEmpty()) {
-                    ConversationListParser.parse(trimmedJson)
-                } else {
-                    emptyList()
-                }
-                var txtExit = jsonRes.exitCode
-                var lastErr = LogRedactor.stripBenignNoise(jsonRes.stderr).trim()
-                val needsPlainFallback = jsonRes.exitCode != 0 ||
-                    trimmedJson.isEmpty() ||
-                    (parsed.isEmpty() && trimmedJson != "[]")
-                if (needsPlainFallback) {
-                    val txtRes = AgyCli.runAgy(
-                        binary = bin,
-                        args = listOf("conversations", "list"),
-                        cwd = cwd,
-                        env = env,
-                        timeoutSeconds = 15
-                    )
-                    txtExit = txtRes.exitCode
-                    val txtErr = LogRedactor.stripBenignNoise(txtRes.stderr).trim()
-                    if (txtErr.isNotEmpty()) lastErr = txtErr
-                    if (txtRes.exitCode == 0 && txtRes.stdout.isNotBlank()) {
-                        parsed = ConversationListParser.parse(txtRes.stdout)
+                if (res.exitCode == 0) {
+                    val parsed = ConversationListParser.parse(res.stdout)
+                    if (parsed.isNotEmpty()) {
+                        withContext(sessionIoDispatcher) {
+                            sessionStore.mergeCliConversations(parsed)
+                        }
+                        DiagnosticLog.log("Session", "Synced ${parsed.size} conversations from CLI")
                     }
-                }
-                if (parsed.isNotEmpty()) {
-                    withContext(sessionIoDispatcher) {
-                        sessionStore.mergeCliConversations(parsed)
-                    }
-                    DiagnosticLog.log("Session", "Synced ${parsed.size} conversations from CLI")
-                } else if (
-                    jsonRes.exitCode != 0 &&
-                    txtExit != 0 &&
-                    _authStatus.value is AuthStatus.SignedIn
-                ) {
+                } else if (_authStatus.value is AuthStatus.SignedIn) {
+                    val cleanErr = LogRedactor.stripBenignNoise(res.stderr).trim()
                     HealthMonitor.report(
                         code = "CONVERSATION_SYNC_FAIL",
                         severity = HealthSeverity.WARN,
                         title = "同步历史会话失败",
-                        detail = "jsonExit=${jsonRes.exitCode}, txtExit=$txtExit ${lastErr.take(300)}".trim()
+                        detail = "exit=${res.exitCode} ${cleanErr.take(300)}".trim()
                     )
                 }
             } catch (ce: CancellationException) {
@@ -636,6 +655,12 @@ object AgyRuntimeManager {
                             _remoteControlStatus.value = sanitizeRemoteStatusText(display)
                                 .ifBlank { "本机 Remote Control 已开启" }
                             refreshRemoteControlStatusLocked()
+                            if (_isRemoteControlRunning.value) {
+                                AntigravityForegroundService.startOrUpdate(
+                                    appContext,
+                                    "本机 Remote Control 后台运行中"
+                                )
+                            }
                         } else {
                             _isRemoteControlRunning.value = false
                             _remoteControlStatus.value = sanitizeRemoteStatusText(display)
@@ -650,7 +675,7 @@ object AgyRuntimeManager {
                             .ifBlank { "本机 Remote Control 正在前台服务保活运行中" }
                         AntigravityForegroundService.startOrUpdate(
                             appContext,
-                            "Antigravity Remote Control 运行中 • MCP :${_mcpPort.value}"
+                            "本机 Remote Control 后台运行中"
                         )
                         DiagnosticLog.log("Remote", "remote-control running as managed foreground daemon")
 
@@ -746,10 +771,10 @@ object AgyRuntimeManager {
     private fun stopOrUpdateForegroundServiceAfterTurn() {
         if (!initialized) return
         val rcProc = remoteControlProcess
-        if (rcProc != null && rcProc.isAlive) {
-            AntigravityForegroundService.updateNotification(
+        if ((rcProc != null && rcProc.isAlive) || _isRemoteControlRunning.value) {
+            AntigravityForegroundService.startOrUpdate(
                 appContext,
-                "Antigravity Remote Control 运行中 • MCP :${_mcpPort.value}"
+                "本机 Remote Control 后台运行中"
             )
         } else {
             AntigravityForegroundService.stop(appContext)
@@ -1124,6 +1149,8 @@ object AgyRuntimeManager {
             "SSL_CERT_DIR" to sslCertDir,
             "TERM" to "xterm-256color",
             "NO_COLOR" to "1",
+            "AGY_CLI_FORCE_FILE_TOKEN_STORAGE" to "1",
+            "AGY_CLI_DISABLE_AUTO_UPDATE" to "1",
             "PATH" to "/system/bin:/system/xbin:/vendor/bin:/product/bin"
         )
         if (prefs.authMode == AuthMode.GEMINI_API_KEY) {
@@ -1137,6 +1164,164 @@ object AgyRuntimeManager {
             }
         }
         return env
+    }
+
+    suspend fun runOnDeviceSmokeTest(): String = withContext(Dispatchers.IO) {
+        val lines = mutableListOf<String>()
+        val bin = agyBinaryFile()
+        val cwd = writableWorkspaceDir()
+        val env = buildEnvironment()
+
+        // 1. libagy.so binary & --version
+        val binOk = if (!bin.exists()) {
+            lines += "❌ 1. 原生二进制：未找到 ${bin.absolutePath}"
+            false
+        } else if (!bin.canExecute()) {
+            lines += "❌ 1. 原生二进制：存在但不可执行 (${bin.absolutePath})"
+            false
+        } else {
+            try {
+                val verRes = AgyCli.runAgy(bin, listOf("--version"), cwd, env, timeoutSeconds = 10)
+                val ver = LogRedactor.stripBenignNoise(verRes.stdout)
+                    .lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }.orEmpty()
+                if (verRes.exitCode == 0 && ver.isNotEmpty()) {
+                    _agyVersion.value = ver
+                    lines += "✅ 1. 原生二进制：libagy.so v$ver（exit=0）"
+                    true
+                } else {
+                    val err = LogRedactor.stripBenignNoise(verRes.stderr).trim().take(120)
+                    lines += "❌ 1. 原生二进制：--version 失败 (exit=${verRes.exitCode}) $err".trim()
+                    false
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                lines += "❌ 1. 原生二进制：执行异常 ${t.javaClass.simpleName}: ${t.message}"
+                false
+            }
+        }
+
+        // 2. Auth status
+        val auth = refreshAuthStatus()
+        when (auth) {
+            is AuthStatus.SignedIn -> lines += "✅ 2. 认证状态：已登录（${LogRedactor.redact(auth.detail).take(80)}）"
+            is AuthStatus.SignedOut -> lines += "⚠️ 2. 认证状态：未登录（${LogRedactor.redact(auth.detail).take(80)}）"
+            is AuthStatus.Checking -> lines += "⚠️ 2. 认证状态：检测中"
+        }
+
+        // 3. Models list
+        if (!binOk) {
+            lines += "⚠️ 3. 模型列表：跳过（libagy.so 不可用）"
+        } else {
+            try {
+                val modelRes = AgyCli.runAgy(bin, listOf("models"), cwd, env, timeoutSeconds = 15)
+                if (modelRes.exitCode == 0 && modelRes.stdout.isNotBlank()) {
+                    val parsed = ModelListParser.parseCliModels(modelRes.stdout)
+                    _availableModels.value = parsed
+                    val familyCount = parsed.count { it.id.isNotBlank() }
+                    lines += "✅ 3. 模型列表：获取到 $familyCount 个可用模型族"
+                } else {
+                    val err = LogRedactor.stripBenignNoise(modelRes.stderr)
+                        .lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }.orEmpty()
+                    lines += "⚠️ 3. 模型列表：未返回列表 (exit=${modelRes.exitCode}) ${LogRedactor.redact(err).take(90)}".trim()
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                lines += "❌ 3. 模型列表：异常 ${t.message}"
+            }
+        }
+
+        // 4. Conversations list --limit 0
+        if (!binOk) {
+            lines += "⚠️ 4. 历史会话：跳过（libagy.so 不可用）"
+        } else {
+            try {
+                val convRes = AgyCli.runAgy(bin, listOf("conversations", "list", "--limit", "0"), cwd, env, timeoutSeconds = 15)
+                if (convRes.exitCode == 0) {
+                    val parsed = ConversationListParser.parse(convRes.stdout)
+                    lines += "✅ 4. 历史会话：conversations list --limit 0 正常（共 ${parsed.size} 条）"
+                } else {
+                    val err = LogRedactor.stripBenignNoise(convRes.stderr).trim().take(100)
+                    lines += "❌ 4. 历史会话：查询失败 (exit=${convRes.exitCode}) $err".trim()
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                lines += "❌ 4. 历史会话：异常 ${t.message}"
+            }
+        }
+
+        // 5. Real loopback HTTP MCP server initialize + tools/list
+        try {
+            val port = ensureMcpStarted()
+            val token = mcpServer?.bearerToken
+            if (port <= 0 || token.isNullOrBlank()) {
+                lines += "❌ 5. MCP 回路：本地服务器未启动"
+            } else {
+                val initPayload = """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"smoke-test","version":"1.0"}}}"""
+                val (initCode, initBody) = postMcpSmokeJson(port, token, initPayload)
+                val listPayload = """{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"""
+                val (listCode, listBody) = postMcpSmokeJson(port, token, listPayload)
+                val initOk = initCode == 200 && initBody.contains("\"result\"")
+                val toolCount = if (listCode == 200) {
+                    runCatching {
+                        JSONObject(listBody).optJSONObject("result")?.optJSONArray("tools")?.length() ?: -1
+                    }.getOrDefault(-1)
+                } else {
+                    -1
+                }
+                if (initOk && listCode == 200 && toolCount > 0) {
+                    lines += "✅ 5. MCP 回路：HTTP 200（127.0.0.1:$port，已注册 $toolCount 个工具）"
+                } else {
+                    lines += "❌ 5. MCP 回路：异常（init=$initCode, tools/list=$listCode, tools=$toolCount）"
+                }
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            lines += "❌ 5. MCP 回路：请求失败 ${t.javaClass.simpleName}: ${t.message}"
+        }
+
+        // 6. Shizuku & Workspace
+        ShizukuBridge.refreshState()
+        val shState = ShizukuBridge.state.value
+        val shPrefix = if (shState is ShizukuState.Ready) "✅" else "⚠️"
+        lines += "$shPrefix 6. Shizuku 状态：${shState.shortLabel()}"
+
+        val wsWritable = runCatching { cwd.exists() && cwd.isDirectory && cwd.canWrite() }.getOrDefault(false)
+        lines += if (wsWritable) {
+            "✅ 7. 工作目录：可写（${cwd.absolutePath}）"
+        } else {
+            "❌ 7. 工作目录：不可写（${cwd.absolutePath}）"
+        }
+
+        val report = lines.joinToString("\n")
+        DiagnosticLog.log("SmokeTest", LogRedactor.redact(report.replace("\n", " | ")).take(500))
+        report
+    }
+
+    private fun postMcpSmokeJson(port: Int, bearerToken: String, jsonBody: String): Pair<Int, String> {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL("http://127.0.0.1:$port/mcp").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 5_000
+                readTimeout = 5_000
+                instanceFollowRedirects = false
+                doOutput = true
+                setRequestProperty("Authorization", "Bearer $bearerToken")
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                setRequestProperty("Accept", "application/json")
+            }
+            conn.outputStream.use { it.write(jsonBody.toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText().take(64 * 1024) }.orEmpty()
+            code to body
+        } finally {
+            conn?.disconnect()
+        }
     }
 
     suspend fun probeVersion(): String = withContext(Dispatchers.IO) {
@@ -1443,13 +1628,17 @@ object AgyRuntimeManager {
             "--output-format", "stream-json",
             "--dangerously-skip-permissions"
         )
-        val model = _currentModel.value.trim().takeIf { it.isNotEmpty() && ModelListParser.isValidModelId(it) }
-        if (model != null) {
+        val model = _currentModel.value.trim().takeIf { it.isNotEmpty() && ModelListParser.isValidModelId(it) }.orEmpty()
+        if (model.isNotEmpty()) {
             args += listOf("--model", model)
         }
-        val effort = _currentEffort.value.trim().lowercase(Locale.US).takeIf { it.isNotEmpty() && it in VALID_EFFORTS }
-        if (effort != null) {
-            args += listOf("--effort", effort)
+        val safeEffort = ModelListParser.coerceEffortForModel(
+            modelId = model,
+            effort = _currentEffort.value,
+            options = _availableModels.value
+        )
+        if (safeEffort.isNotBlank() && !ModelListParser.hasEmbeddedEffortSuffix(model)) {
+            args += listOf("--effort", safeEffort)
         }
         val prevConvId = _conversationId.value?.trim()?.takeIf { SessionStore.isValidSessionId(it) }
         val usedConvId = prevConvId != null
@@ -1658,19 +1847,27 @@ object AgyRuntimeManager {
             }
 
             is StreamEvent.Result -> {
+                val isTurnError = !event.error.isNullOrBlank() || event.status != "SUCCESS"
+                var isNotFoundError = false
                 val (targetId, convIdToSave) = synchronized(processLock) {
                     if (activeProcess !== started) return
+                    isNotFoundError = launchedWithConversationId &&
+                        event.error?.contains("not found", ignoreCase = true) == true
                     turnReceivedResult = true
                     launchedWithConversationId = false
-                    val candidateId = event.conversationId.trim()
-                    if (SessionStore.isValidSessionId(candidateId)) {
-                        _conversationId.value = candidateId
+                    if (isNotFoundError) {
+                        _conversationId.value = null
+                        DiagnosticLog.log("Runtime", "Cleared stale conversation ID after 'not found' Result")
+                    } else {
+                        val candidateId = event.conversationId.trim()
+                        if (SessionStore.isValidSessionId(candidateId)) {
+                            _conversationId.value = candidateId
+                        }
                     }
                     val id = activeAssistantId
                     activeAssistantId = null
-                    id to _conversationId.value
+                    id to (if (isNotFoundError) null else _conversationId.value)
                 }
-                val isTurnError = !event.error.isNullOrBlank() || event.status != "SUCCESS"
                 if (isTurnError) {
                     HealthMonitor.report(
                         code = "AGY_TURN_ERROR",
@@ -1686,11 +1883,17 @@ object AgyRuntimeManager {
                     if (event.status != "SUCCESS") footerParts += event.status
                     val footer = footerParts.joinToString(" · ").takeIf { it.isNotBlank() }
 
+                    val notFoundHint = if (isNotFoundError) {
+                        "\n（已自动重置失效的会话 ID，重新发送即可开始新对话）"
+                    } else {
+                        ""
+                    }
+
                     updateMessage(targetId) { item ->
                         if (item is ChatItem.AssistantMessage) {
                             val finalText = when {
                                 !event.error.isNullOrBlank() ->
-                                    (item.text.ifBlank { "" } + "\n\n[错误] ${event.error}").trim()
+                                    (item.text.ifBlank { "" } + "\n\n[错误] ${event.error}$notFoundHint").trim()
                                 item.text.isBlank() && event.response.isNotBlank() ->
                                     event.response.trimEnd()
                                 else -> item.text.trimEnd()
@@ -1723,7 +1926,13 @@ object AgyRuntimeManager {
                             stdinToRecycle = activeStdin
                             activeProcess = null
                             activeStdin = null
-                            _sessionState.value = SessionState.Idle
+                            _sessionState.value = if (isTurnError) {
+                                SessionState.Error(event.error?.take(120) ?: event.status)
+                            } else {
+                                SessionState.Idle
+                            }
+                        } else if (isTurnError) {
+                            _sessionState.value = SessionState.Error(event.error?.take(120) ?: event.status)
                         } else {
                             _sessionState.value = SessionState.Ready
                         }
@@ -1805,10 +2014,14 @@ object AgyRuntimeManager {
         _conversationId.value = null
         _messages.update { emptyList() }
         if (initialized) {
-            _currentModel.value = prefs.modelOverride.trim()
+            val defaultModel = prefs.modelOverride.trim()
                 .takeIf { ModelListParser.isValidModelId(it) }.orEmpty()
-            _currentEffort.value = prefs.reasoningEffort.trim().lowercase(Locale.US)
-                .takeIf { it in VALID_EFFORTS }.orEmpty()
+            _currentModel.value = defaultModel
+            _currentEffort.value = ModelListParser.coerceEffortForModel(
+                modelId = defaultModel,
+                effort = prefs.reasoningEffort.trim().lowercase(Locale.US),
+                options = _availableModels.value
+            )
         }
         DiagnosticLog.log("Runtime", "Started fresh conversation")
     }

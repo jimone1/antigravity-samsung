@@ -478,7 +478,7 @@ class SessionStore(context: Context) {
 
     private fun sanitizeEffort(raw: String): String {
         val trimmed = raw.trim().lowercase(Locale.US)
-        return if (trimmed in VALID_EFFORTS) trimmed else ""
+        return if (trimmed in ModelListParser.VALID_EFFORTS) trimmed else ""
     }
 
     private fun atomicWriteBytes(target: File, bytes: ByteArray) {
@@ -512,7 +512,6 @@ class SessionStore(context: Context) {
 
         val SAFE_ID_REGEX = Regex("^[A-Za-z0-9_][A-Za-z0-9._-]{3,99}$")
         val SAFE_PROJECT_REGEX = Regex("^[\\p{L}\\p{N} ._/-]{1,64}$")
-        private val VALID_EFFORTS = setOf("", "low", "medium", "high", "xhigh")
         private val MULTI_SPACE_REGEX = Regex("\\s+")
 
         fun isValidSessionId(id: String): Boolean {

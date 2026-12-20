@@ -55,7 +55,7 @@ class SessionAndParserTest {
         val second = fromArray[1]
         assertEquals("conv-null-002", second.id)
         assertFalse("Explicit JSON null must not become literal \"null\"", second.title.equals("null", ignoreCase = true))
-        assertEquals("conv-null-00", second.title)
+        assertEquals("会话 conv-nul", second.title)
         assertEquals("", second.project)
         assertEquals(1766154600_000L, second.updatedAtMs)
         assertFalse(second.isRemote)
@@ -100,6 +100,36 @@ class SessionAndParserTest {
     }
 
     @Test
+    fun parsesRealAgyConversationsListTableAndIgnoresPreCompactBackups() {
+        val realCliTable = """
+            Saved conversations: 2 (total 512.0 KB)
+
+            ID                                    SIZE      MODIFIED          STATUS  TITLE
+            c8bb7e82-f9f2-4013-9c8c-874f9d86ce49  480.0 KB  2026-12-20 00:34  idle    Hello Samsung
+            11223344-5566-7788-99aa-bbccddeeff00  32.0 KB   2026-12-20 00:40  active  (untitled)
+
+            Pre-compact backups:
+            ID                                    SIZE      MODIFIED          TITLE
+            deadbeef-0000-4000-8000-000000000001  120.0 KB  2026-12-19 23:00  Old Backup Row
+        """.trimIndent()
+
+        val parsed = ConversationListParser.parse(realCliTable)
+        assertEquals(2, parsed.size)
+
+        assertEquals("c8bb7e82-f9f2-4013-9c8c-874f9d86ce49", parsed[0].id)
+        assertEquals("Hello Samsung", parsed[0].title)
+        assertTrue("Expected parsed local timestamp > 0", parsed[0].updatedAtMs > 0L)
+        assertFalse(parsed[0].isRemote)
+
+        assertEquals("11223344-5566-7788-99aa-bbccddeeff00", parsed[1].id)
+        assertEquals("会话 11223344", parsed[1].title)
+        assertTrue(parsed[1].updatedAtMs > 0L)
+        assertFalse(parsed[1].isRemote)
+
+        assertFalse(parsed.any { it.id == "deadbeef-0000-4000-8000-000000000001" })
+    }
+
+    @Test
     fun parsesPlainTextUuidTableDeduplicatesAndDropsUnsafeLines() {
         val table = """
             ┌──────────────────────────────────────┬──────────────────────────────┐
@@ -117,7 +147,7 @@ class SessionAndParserTest {
 
         assertEquals("055a398f-db14-4c5f-abbb-1bf03f8120a7", parsed[0].id)
         assertEquals("Fix Samsung build (remote)", parsed[0].title)
-        assertTrue(parsed[0].isRemote)
+        assertFalse("Plain-text rows must not infer isRemote from title text", parsed[0].isRemote)
 
         assertEquals("11223344-5566-7788-99aa-bbccddeeff00", parsed[1].id)
         assertEquals("Local battery check", parsed[1].title)
@@ -164,39 +194,77 @@ class SessionAndParserTest {
     }
 
     @Test
-    fun modelListParserParsesJsonAndPlainTextWithAnsiAndNoiseStripping() {
-        val jsonOutput = """
+    fun modelListParserParsesRealTabSeparatedAgyModelsAndJson() {
+        val esc = "\u001B"
+        val realTabbedOutput = """
             ERROR: logging before google.Init: initialized Android local timezone to America/New_York
+            $esc[32mgemini-4-neon-high	Gemini 4 Neon (High)$esc[0m
+            gemini-4-neon-xhigh	Gemini 4 Neon (XHigh)
+            gemini-4-neon-medium	Gemini 4 Neon (Medium)
+            gemini-4-neon-low	Gemini 4 Neon (Low)
+            gemini-4-carbon-high	Gemini 4 Carbon (High)
+            gemini-4-carbon-medium	Gemini 4 Carbon (Medium)
+            gemini-4-carbon-low	Gemini 4 Carbon (Low)
+            gemini-3.1-pro-high	Gemini 3.1 Pro (High)
+            gemini-3.1-pro-low	Gemini 3.1 Pro (Low)
+        """.trimIndent()
+
+        val parsed = ModelListParser.parseCliModels(realTabbedOutput)
+        assertEquals(ModelOption("", "自动默认", listOf("low", "high")), parsed.first())
+        assertEquals(4, parsed.size) // default + 3 families
+
+        val badEffortIds = setOf("high", "medium", "low", "xhigh", "max", "none")
+        assertFalse(
+            "Must never produce raw effort names as model IDs: $parsed",
+            parsed.any { it.id.lowercase() in badEffortIds }
+        )
+
+        val neon = parsed.first { it.id == "gemini-4-neon" }
+        assertEquals("Gemini 4 Neon", neon.label)
+        assertEquals(listOf("low", "medium", "high", "xhigh"), neon.supportedEfforts)
+
+        val carbon = parsed.first { it.id == "gemini-4-carbon" }
+        assertEquals(listOf("low", "medium", "high"), carbon.supportedEfforts)
+
+        val pro = parsed.first { it.id == "gemini-3.1-pro" }
+        assertEquals("Gemini 3.1 Pro", pro.label)
+        assertEquals(listOf("low", "high"), pro.supportedEfforts)
+
+        // Per-model effort helpers
+        assertTrue(ModelListParser.hasEmbeddedEffortSuffix("gemini-4-neon-low"))
+        assertTrue(ModelListParser.hasEmbeddedEffortSuffix("claude-opus-5-5-max"))
+        assertFalse(ModelListParser.hasEmbeddedEffortSuffix("gemini-4-neon"))
+        assertFalse(ModelListParser.hasEmbeddedEffortSuffix(""))
+
+        assertEquals(
+            listOf("", "low", "high"),
+            ModelListParser.allowedEffortsForModel("gemini-3.1-pro", parsed).map { it.id }
+        )
+        assertEquals(
+            listOf(""),
+            ModelListParser.allowedEffortsForModel("gemini-4-neon-low", parsed).map { it.id }
+        )
+
+        assertEquals("", ModelListParser.coerceEffortForModel("gemini-3.1-pro", "medium", parsed))
+        assertEquals("high", ModelListParser.coerceEffortForModel("gemini-3.1-pro", "high", parsed))
+        assertEquals("xhigh", ModelListParser.coerceEffortForModel("gemini-4-neon", "xhigh", parsed))
+        assertEquals("", ModelListParser.coerceEffortForModel("gemini-4-carbon", "xhigh", parsed))
+        assertEquals("", ModelListParser.coerceEffortForModel("gemini-4-neon-low", "high", parsed))
+
+        // JSON format support
+        val jsonOutput = """
             {"models":[
-              {"id":"gemini-4-neon","label":"Gemini Neon"},
-              {"id":"gemini-4-neon","label":"Duplicate Neon"},
+              {"id":"gemini-4-neon-high","label":"Gemini 4 Neon (High)"},
+              {"id":"gemini-4-neon-low","label":"Gemini 4 Neon (Low)"},
               {"id":"gemini-5-preview","display_name":"Gemini 5 Preview"},
               {"id":"--evil-flag","label":"Should Drop"}
             ]}
         """.trimIndent()
-
         val fromJson = ModelListParser.parseCliModels(jsonOutput)
-        assertEquals(ModelOption("", "自动默认"), fromJson.first())
+        assertEquals(ModelOption("", "自动默认", listOf("low", "high")), fromJson.first())
         assertTrue(fromJson.any { it.id == "gemini-5-preview" && it.label == "Gemini 5 Preview" })
-        assertEquals(1, fromJson.count { it.id.equals("gemini-4-neon", ignoreCase = true) })
+        assertEquals(listOf("low", "high"), fromJson.first { it.id == "gemini-4-neon" }.supportedEfforts)
         assertFalse(fromJson.any { it.id == "--evil-flag" })
-        // Merged with defaults
-        assertTrue(fromJson.any { it.id == "claude-opus-5-5-medium" })
-
-        val plainOutput = """
-            ERROR: logging before google.Init: initialized Android local timezone to America/New_York
-            Available models:
-            ${""}[32m* gemini-4-neon        Gemini Neon${""}[0m
-            * gemini-4-neon        Duplicate Neon
-            * Custom Pro (gemini-4-pro-exp)
-            * claude-opus-5-5-medium - Claude Opus 5.5
-        """.trimIndent()
-
-        val fromPlain = ModelListParser.parseCliModels(plainOutput)
-        assertEquals(ModelOption("", "自动默认"), fromPlain.first())
-        assertEquals(1, fromPlain.count { it.id.equals("gemini-4-neon", ignoreCase = true) })
-        assertTrue(fromPlain.any { it.id == "gemini-4-pro-exp" && it.label == "Custom Pro" })
-        assertTrue(fromPlain.any { it.id == "claude-sonnet-5-5-medium" })
     }
 
     @Test
@@ -211,13 +279,15 @@ class SessionAndParserTest {
         assertFalse(ModelListParser.isValidModelId("a".repeat(81)))
 
         assertEquals("自动默认", ModelListParser.displayLabelForModel(""))
-        assertEquals("Gemini Neon", ModelListParser.displayLabelForModel("gemini-4-neon"))
+        assertEquals("Gemini 4 Neon", ModelListParser.displayLabelForModel("gemini-4-neon"))
         assertEquals("custom-model", ModelListParser.displayLabelForModel("custom-model"))
 
         assertEquals("默认", ModelListParser.displayLabelForEffort(""))
+        assertEquals("无", ModelListParser.displayLabelForEffort("none"))
         assertEquals("Low", ModelListParser.displayLabelForEffort("low"))
         assertEquals("Medium", ModelListParser.displayLabelForEffort("medium"))
         assertEquals("High", ModelListParser.displayLabelForEffort("high"))
         assertEquals("Extra", ModelListParser.displayLabelForEffort("xhigh"))
+        assertEquals("Max", ModelListParser.displayLabelForEffort("max"))
     }
 }
